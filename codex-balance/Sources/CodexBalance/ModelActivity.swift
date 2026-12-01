@@ -46,7 +46,22 @@ private enum ActivityClock {
     static let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
     static let seconds = Date.ISO8601FormatStyle()
     static func parse(_ text: String) -> TimeInterval? {
-        ((try? fractional.parse(text)) ?? (try? seconds.parse(text)))?.timeIntervalSince1970
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let normalized: String
+        if trimmed.count >= 19 {
+            let idx = trimmed.index(trimmed.startIndex, offsetBy: 10)
+            if trimmed[idx] == " " {
+                var copy = trimmed
+                copy.replaceSubrange(idx...idx, with: "T")
+                normalized = copy
+            } else {
+                normalized = trimmed
+            }
+        } else {
+            normalized = trimmed
+        }
+        return ((try? fractional.parse(normalized)) ?? (try? seconds.parse(normalized)))?.timeIntervalSince1970
     }
 }
 
@@ -370,6 +385,27 @@ enum ActivityProcesses {
         }
         return paths
     }
+
+    static func antigravityRunning() -> Bool? {
+        let count = proc_listallpids(nil, 0)
+        guard count > 0, count < 65_000 else { return nil }
+        var pids = [pid_t](repeating: 0, count: Int(count) + 64)
+        let read = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+        guard read > 0, read <= pids.count else { return nil }
+        for pid in pids.prefix(Int(read)) where pid > 0 {
+            var executable = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+            guard proc_pidpath(pid, &executable, UInt32(executable.count)) > 0 else { continue }
+            let fullPath = executable.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+            guard let name = fullPath.split(separator: "/").last else { continue }
+            if name == "Antigravity" || name == "agy" {
+                return true
+            }
+            if name.hasPrefix("language_server") && fullPath.lowercased().contains("antigravity") {
+                return true
+            }
+        }
+        return false
+    }
 }
 
 /// A read-only SQLite connection, never a sqlite3 child process. Reopening per
@@ -516,12 +552,397 @@ final class ActivityRollout {
     }
 }
 
+struct AntigravityStepRecord: Decodable {
+    struct ToolStub: Decodable {}
+    let step_index: Int?
+    let type: String
+    let status: String?
+    let created_at: String?
+    let model: String?
+    let input_tokens: Int?
+    let cache_read_tokens: Int?
+    let output_tokens: Int?
+    let tool_calls: [ToolStub]?
+
+    var date: TimeInterval? {
+        created_at.flatMap(ActivityClock.parse)
+    }
+}
+
+struct AntigravityConversationRow {
+    let id: String
+    let status: String
+    let updatedAt: TimeInterval
+    let path: String
+    let userVisible: Bool
+    let stepCount: Int
+
+    var isRunning: Bool {
+        status == "CASCADE_RUN_STATUS_RUNNING"
+    }
+}
+
+enum AntigravityActivityDatabase {
+    static func conversations(at home: URL) -> [AntigravityConversationRow]? {
+        let dbURL = home.appendingPathComponent("conversation_summaries.db")
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
+            if let db { sqlite3_close(db) }
+            return nil
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 30)
+        var schema: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(conversation_summaries)", -1, &schema, nil) == SQLITE_OK else { return nil }
+        var columns = Set<String>()
+        while sqlite3_step(schema) == SQLITE_ROW {
+            if let name = sqlite3_column_text(schema, 1) { columns.insert(String(cString: name)) }
+        }
+        sqlite3_finalize(schema)
+        guard columns.contains("conversation_id"),
+              columns.contains("status"),
+              columns.contains("last_modified_time") else { return nil }
+        func col(_ name: String) -> String { columns.contains(name) ? "IFNULL(\(name), '')" : "''" }
+        let stepCol = columns.contains("step_count") ? "IFNULL(step_count, 0)" : "0"
+        let killedWhere = columns.contains("killed") ? "WHERE IFNULL(killed, 0) = 0" : ""
+        let sql = """
+        SELECT conversation_id, status, last_modified_time, \(col("parent_conversation_id")), \(stepCol)
+        FROM conversation_summaries \(killedWhere)
+        ORDER BY last_modified_time DESC LIMIT 250
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        func text(_ index: Int32) -> String {
+            sqlite3_column_text(stmt, index).map { String(cString: $0) } ?? ""
+        }
+        let brainRoot = home.appendingPathComponent("brain", isDirectory: true)
+        var rows: [AntigravityConversationRow] = []
+        var rc = sqlite3_step(stmt)
+        while rc == SQLITE_ROW {
+            let id = text(0)
+            if !id.isEmpty {
+                let rawModified = text(2)
+                let updatedAt = ActivityClock.parse(rawModified) ?? sqlite3_column_double(stmt, 2)
+                let parentID = text(3)
+                let steps = Int(sqlite3_column_int64(stmt, 4))
+                let transcriptPath = brainRoot
+                    .appendingPathComponent(id, isDirectory: true)
+                    .appendingPathComponent(".system_generated/logs/transcript.jsonl")
+                    .resolvingSymlinksInPath()
+                    .path
+                rows.append(AntigravityConversationRow(
+                    id: id,
+                    status: text(1),
+                    updatedAt: updatedAt,
+                    path: transcriptPath,
+                    userVisible: parentID.isEmpty,
+                    stepCount: steps
+                ))
+            }
+            rc = sqlite3_step(stmt)
+        }
+        return rc == SQLITE_DONE ? rows : nil
+    }
+
+    static func parseAnnotation(_ data: Data) -> (archived: Bool, lastViewedAt: TimeInterval?) {
+        let raw = String(decoding: data.prefix(16 * 1024), as: UTF8.self)
+        var stripped = String()
+        stripped.reserveCapacity(raw.count)
+        var inQuotes = false
+        var escaped = false
+        for ch in raw {
+            if escaped {
+                escaped = false
+                continue
+            }
+            if ch == "\\" && inQuotes {
+                escaped = true
+                continue
+            }
+            if ch == "\"" {
+                inQuotes.toggle()
+                continue
+            }
+            if !inQuotes {
+                stripped.append(ch)
+            }
+        }
+        let archived = stripped.range(of: #"\barchived\s*:\s*true\b"#, options: .regularExpression) != nil
+        var viewed: TimeInterval?
+        if let blockRange = stripped.range(of: #"last_user_view_time\s*:\s*\{[^}]*\}"#, options: .regularExpression) {
+            let block = String(stripped[blockRange])
+            if let secRange = block.range(of: #"\bseconds\s*:\s*(\d+)"#, options: .regularExpression) {
+                let digits = block[secRange].filter(\.isNumber)
+                if let sec = Double(digits) {
+                    var nanos = 0.0
+                    if let nanoRange = block.range(of: #"\bnanos\s*:\s*(\d+)"#, options: .regularExpression) {
+                        nanos = Double(block[nanoRange].filter(\.isNumber)) ?? 0
+                    }
+                    viewed = sec + nanos / 1_000_000_000.0
+                }
+            }
+        }
+        return (archived, viewed)
+    }
+}
+
+struct AntigravityActivitySession {
+    var model: String
+    var isOpen = false
+    var isWaiting = false
+    var sample: ModelActivitySession.Sample?
+    private(set) var recentSamples: [ModelActivitySession.Sample] = []
+    private(set) var lastOutputAt: TimeInterval?
+    private(set) var scope = UUID()
+    private var pendingPlanner: (step: Int, startAt: TimeInterval, model: String, input: Int?, output: Int, expectedTools: Int)?
+    private var expectedTools = 0
+    private var completedToolSteps = Set<Int>()
+    private var latestToolEndAt: TimeInterval?
+    private var seenPlannerSteps = Set<Int>()
+
+    init(model: String = "") {
+        self.model = model
+    }
+
+    mutating func pruneSamples(now: TimeInterval) {
+        recentSamples.removeAll { now - $0.at > ModelActivitySession.averageSeconds }
+    }
+
+    mutating func invalidatePending() {
+        pendingPlanner = nil
+    }
+
+    mutating func consume(_ record: AntigravityStepRecord, toolCompletedAt: TimeInterval?) {
+        switch record.type {
+        case "USER_INPUT":
+            scope = UUID()
+            isOpen = true
+            isWaiting = false
+            pendingPlanner = nil
+            expectedTools = 0
+            completedToolSteps.removeAll(keepingCapacity: true)
+            latestToolEndAt = nil
+            sample = nil
+            lastOutputAt = record.date
+        case "SYSTEM_MESSAGE", "CHECKPOINT":
+            if !isWaiting, let at = record.date {
+                isOpen = true
+                lastOutputAt = at
+            }
+        case "PLANNER_RESPONSE":
+            if let idx = record.step_index, !seenPlannerSteps.insert(idx).inserted {
+                return
+            }
+            if seenPlannerSteps.count > 256 {
+                seenPlannerSteps.removeAll(keepingCapacity: true)
+                if let idx = record.step_index { seenPlannerSteps.insert(idx) }
+            }
+            isOpen = true
+            if let nextModel = record.model, !nextModel.isEmpty, nextModel != model {
+                scope = UUID()
+                model = nextModel
+                sample = nil
+            }
+            let totalInput = record.input_tokens.flatMap { inp -> Int? in
+                guard inp >= 0 else { return nil }
+                return inp + max(0, record.cache_read_tokens ?? 0)
+            }
+            let out = max(0, record.output_tokens ?? 0)
+            let tools = record.tool_calls?.count ?? 0
+            expectedTools = tools
+            completedToolSteps.removeAll(keepingCapacity: true)
+            latestToolEndAt = nil
+            if let startAt = record.date {
+                pendingPlanner = (record.step_index ?? -1, startAt, model, totalInput, out, tools)
+                sample = ModelActivitySession.Sample(at: startAt, model: model, input: totalInput, output: out, duration: nil)
+            } else {
+                pendingPlanner = nil
+            }
+            isWaiting = tools > 0
+            lastOutputAt = nil
+        case "GENERIC":
+            if let p = pendingPlanner {
+                let endAt = record.date
+                let dur: TimeInterval?
+                if let endAt, endAt > p.startAt, endAt - p.startAt <= 600 {
+                    dur = endAt - p.startAt
+                } else {
+                    dur = nil
+                }
+                let settledAt = endAt ?? p.startAt
+                let measurement = ModelActivitySession.Sample(at: settledAt, model: p.model, input: p.input, output: p.output, duration: dur)
+                sample = measurement
+                pruneSamples(now: settledAt)
+                if measurement.duration != nil {
+                    recentSamples.append(measurement)
+                    if recentSamples.count > ModelActivitySession.maximumSamples {
+                        recentSamples.removeFirst()
+                    }
+                }
+                pendingPlanner = nil
+            }
+            let key = record.step_index ?? completedToolSteps.count
+            completedToolSteps.insert(key)
+            if let endAt = toolCompletedAt ?? record.date {
+                latestToolEndAt = max(latestToolEndAt ?? endAt, endAt)
+            }
+            if expectedTools > 0 && completedToolSteps.count >= expectedTools {
+                isWaiting = false
+                lastOutputAt = latestToolEndAt ?? record.date
+            }
+        case "ERROR_MESSAGE":
+            pendingPlanner = nil
+            isWaiting = false
+            lastOutputAt = nil
+        default:
+            break
+        }
+    }
+
+    mutating func syncLifecycle(isRunning: Bool, updatedAt: TimeInterval, fileModifiedAt: TimeInterval) {
+        if let p = pendingPlanner, p.expectedTools == 0 {
+            let candidateEnd = max(updatedAt, fileModifiedAt)
+            if candidateEnd > p.startAt, candidateEnd - p.startAt <= 600 {
+                let measurement = ModelActivitySession.Sample(
+                    at: candidateEnd,
+                    model: p.model,
+                    input: p.input,
+                    output: p.output,
+                    duration: candidateEnd - p.startAt
+                )
+                sample = measurement
+                pruneSamples(now: candidateEnd)
+                recentSamples.append(measurement)
+                if recentSamples.count > ModelActivitySession.maximumSamples {
+                    recentSamples.removeFirst()
+                }
+                pendingPlanner = nil
+            }
+        }
+        if isRunning {
+            isOpen = true
+        } else if isOpen {
+            isOpen = false
+            isWaiting = false
+            lastOutputAt = nil
+            scope = UUID()
+        }
+    }
+}
+
+final class AntigravityRollout {
+    static let tailBytes = ActivityRollout.tailBytes
+    static let maximumLineBytes = ActivityRollout.maximumLineBytes
+    let fd: Int32
+    let inode: UInt64
+    private(set) var offset: Int64
+    private(set) var modifiedAt: TimeInterval
+    var session = AntigravityActivitySession()
+    var source: DispatchSourceFileSystemObject?
+    private var pending = Data()
+    private var skippingLine = false
+    private var oversizedGeneric: (record: AntigravityStepRecord, completedAt: TimeInterval?)?
+    private let decoder = JSONDecoder()
+
+    init?(path: String) {
+        fd = Darwin.open(path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { Darwin.close(fd); return nil }
+        inode = UInt64(info.st_ino)
+        offset = max(0, info.st_size - Int64(Self.tailBytes))
+        skippingLine = offset > 0
+        modifiedAt = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9
+    }
+
+    deinit {
+        if let source { source.cancel() } else { Darwin.close(fd) }
+    }
+
+    @discardableResult func drain() -> Bool {
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { return false }
+        modifiedAt = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9
+        if info.st_size < offset {
+            offset = 0; pending.removeAll(keepingCapacity: true); skippingLine = false
+            oversizedGeneric = nil
+            session = AntigravityActivitySession(model: session.model)
+        }
+        let target = min(info.st_size, offset + Int64(Self.tailBytes))
+        guard target > offset else { return false }
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while offset < target {
+            let count = pread(fd, &buffer, min(buffer.count, Int(target - offset)), off_t(offset))
+            guard count > 0 else { break }
+            offset += Int64(count)
+            ingest(Data(buffer.prefix(count)))
+        }
+        return offset < info.st_size
+    }
+
+    private static func extractCompletedAt(from prefixData: Data) -> TimeInterval? {
+        let head = String(decoding: prefixData.prefix(360), as: UTF8.self)
+        guard let marker = head.range(of: "Completed At: ") else { return nil }
+        let tail = head[marker.upperBound...]
+        let token = tail.prefix { $0 != "\\" && $0 != "\n" && $0 != "\r" && $0 != "\"" }
+        return ActivityClock.parse(String(token))
+    }
+
+    private func genericHeader(_ chunk: Data.SubSequence) -> (AntigravityStepRecord, TimeInterval?)? {
+        var prefix = Data(pending.prefix(512))
+        if prefix.count < 512 {
+            prefix.append(chunk.prefix(512 - prefix.count))
+        }
+        let completedAt = Self.extractCompletedAt(from: prefix)
+        let text = String(decoding: prefix, as: UTF8.self)
+        guard let field = text.range(of: #",\s*"content"\s*:"#, options: .regularExpression),
+              let record = try? decoder.decode(AntigravityStepRecord.self, from: Data((text[..<field.lowerBound] + "}").utf8)),
+              record.type == "GENERIC" else { return nil }
+        return (record, completedAt)
+    }
+
+    func ingest(_ bytes: Data) {
+        var start = bytes.startIndex
+        while start < bytes.endIndex {
+            let end = bytes[start...].firstIndex(of: 10) ?? bytes.endIndex
+            if !skippingLine {
+                if pending.count + end - start <= Self.maximumLineBytes {
+                    pending.append(bytes[start..<end])
+                } else {
+                    oversizedGeneric = genericHeader(bytes[start..<end])
+                    pending = Data()
+                    skippingLine = true
+                    if oversizedGeneric == nil { session.invalidatePending() }
+                }
+            }
+            if end == bytes.endIndex { break }
+            if let generic = oversizedGeneric {
+                session.consume(generic.record, toolCompletedAt: generic.completedAt)
+                oversizedGeneric = nil
+            } else if !skippingLine, !pending.isEmpty {
+                let completedAt = Self.extractCompletedAt(from: pending)
+                if let record = try? decoder.decode(AntigravityStepRecord.self, from: pending) {
+                    session.consume(record, toolCompletedAt: completedAt)
+                } else {
+                    session.invalidatePending()
+                }
+            }
+            if pending.count > 16 * 1024 { pending = Data() }
+            else { pending.removeAll(keepingCapacity: true) }
+            skippingLine = false
+            start = end + 1
+        }
+    }
+}
+
 /// One serial, low-priority collector shared by the task lights and model panel.
 /// No recursive directory scans, network requests, hooks, or extra processes.
 final class ModelActivityMonitor: @unchecked Sendable {
     static let activeSeconds: TimeInterval = 75
     static let sampleSeconds = ModelActivitySession.averageSeconds
     let home: URL
+    let antigravityHome: URL?
     private let queue = DispatchQueue(label: "CodexBalance.model-activity", qos: .utility)
     private var timer: DispatchSourceTimer?
     private var files: [String: ActivityRollout] = [:]
@@ -530,16 +951,31 @@ final class ModelActivityMonitor: @unchecked Sendable {
     private var globalStamp: Date?
     private var available = false
     private var writerPaths: Set<String>?
+    private var agFiles: [String: AntigravityRollout] = [:]
+    private var agRows: [AntigravityConversationRow] = []
+    private var agAnnotations: [String: (stamp: Date, archived: Bool, lastViewedAt: TimeInterval?)] = [:]
+    private var agAvailable = false
+    private var agAlive: Bool? = false
     private var stopped = true
     private var flushScheduled = false
     private var lastSnapshot: ModelActivitySnapshot?
     private var streamStarts: [UUID: TimeInterval] = [:]
     private let onUpdate: @MainActor @Sendable (ModelActivitySnapshot) -> Void
     private let openRollouts: @Sendable () -> Set<String>?
+    private let antigravityRunning: @Sendable () -> Bool?
 
-    init(home: URL, openRollouts: @escaping @Sendable () -> Set<String>? = ActivityProcesses.rolloutPaths,
-         onUpdate: @escaping @MainActor @Sendable (ModelActivitySnapshot) -> Void) {
-        self.home = home; self.onUpdate = onUpdate; self.openRollouts = openRollouts
+    init(
+        home: URL,
+        antigravityHome: URL? = nil,
+        openRollouts: @escaping @Sendable () -> Set<String>? = ActivityProcesses.rolloutPaths,
+        antigravityRunning: @escaping @Sendable () -> Bool? = ActivityProcesses.antigravityRunning,
+        onUpdate: @escaping @MainActor @Sendable (ModelActivitySnapshot) -> Void
+    ) {
+        self.home = home
+        self.antigravityHome = antigravityHome
+        self.onUpdate = onUpdate
+        self.openRollouts = openRollouts
+        self.antigravityRunning = antigravityRunning
     }
 
     func start() {
@@ -556,7 +992,7 @@ final class ModelActivityMonitor: @unchecked Sendable {
 
     func stop() {
         queue.async { [self] in
-            stopped = true; timer?.cancel(); timer = nil; files.removeAll()
+            stopped = true; timer?.cancel(); timer = nil; files.removeAll(); agFiles.removeAll()
         }
     }
 
@@ -582,9 +1018,6 @@ final class ModelActivityMonitor: @unchecked Sendable {
             if files[thread.path]?.inode != inode.uint64Value { files.removeValue(forKey: thread.path) }
             guard writerPaths?.contains(thread.path) == true || now - modified.timeIntervalSince1970 <= Self.activeSeconds,
                   modified.timeIntervalSince1970 <= now + 5 else {
-                // Keep an already observed open turn subscribed. Silence is not
-                // completion: a long inference/tool wait becomes "quiet", not
-                // falsely idle or live. Discovery is still bounded to 250 rows.
                 if writerPaths != nil || files[thread.path]?.session.isOpen != true {
                     files.removeValue(forKey: thread.path)
                 }
@@ -602,9 +1035,80 @@ final class ModelActivityMonitor: @unchecked Sendable {
                 }
             }
         }
+        discoverAntigravity(now: now, watch: watch)
         drain()
         refreshStreamStarts(now: now)
         if watch { publish(now: now) }
+    }
+
+    private func discoverAntigravity(now: TimeInterval, watch: Bool) {
+        guard let agHome = antigravityHome else {
+            agAvailable = false
+            agRows.removeAll()
+            agFiles.removeAll()
+            return
+        }
+        let rows = AntigravityActivityDatabase.conversations(at: agHome)
+        agAvailable = rows != nil
+        if let rows { agRows = rows }
+        agAlive = antigravityRunning()
+
+        let annotationsDir = agHome.appendingPathComponent("annotations", isDirectory: true)
+        let knownIDs = Set(agRows.map(\.id))
+        for id in Array(agAnnotations.keys) where !knownIDs.contains(id) {
+            agAnnotations.removeValue(forKey: id)
+        }
+        var nonArchived: [AntigravityConversationRow] = []
+        nonArchived.reserveCapacity(agRows.count)
+        for row in agRows {
+            let pbURL = annotationsDir.appendingPathComponent("\(row.id).pbtxt")
+            if let stamp = (try? FileManager.default.attributesOfItem(atPath: pbURL.path)[.modificationDate]) as? Date {
+                if agAnnotations[row.id]?.stamp != stamp, let data = try? Data(contentsOf: pbURL) {
+                    let parsed = AntigravityActivityDatabase.parseAnnotation(data)
+                    agAnnotations[row.id] = (stamp, parsed.archived, parsed.lastViewedAt)
+                }
+            } else {
+                agAnnotations.removeValue(forKey: row.id)
+            }
+            if agAnnotations[row.id]?.archived == true { continue }
+            nonArchived.append(row)
+        }
+        agRows = nonArchived
+
+        let candidatePaths = Set(agRows.map(\.path))
+        for path in Array(agFiles.keys) where !candidatePaths.contains(path) {
+            agFiles.removeValue(forKey: path)
+        }
+        for row in agRows {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: row.path),
+                  let modified = attributes[.modificationDate] as? Date,
+                  let inode = attributes[.systemFileNumber] as? NSNumber else {
+                agFiles.removeValue(forKey: row.path)
+                continue
+            }
+            if agFiles[row.path]?.inode != inode.uint64Value {
+                agFiles.removeValue(forKey: row.path)
+            }
+            let liveRunning = row.isRunning && (agAlive ?? true)
+            guard liveRunning || now - modified.timeIntervalSince1970 <= Self.activeSeconds,
+                  modified.timeIntervalSince1970 <= now + 5 else {
+                if agAlive != nil || agFiles[row.path]?.session.isOpen != true {
+                    agFiles.removeValue(forKey: row.path)
+                }
+                continue
+            }
+            if agFiles[row.path] == nil, let file = AntigravityRollout(path: row.path) {
+                agFiles[row.path] = file
+                if watch {
+                    let fd = file.fd
+                    let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .delete, .rename], queue: queue)
+                    source.setEventHandler { [weak self] in self?.scheduleFlush() }
+                    source.setCancelHandler { Darwin.close(fd) }
+                    file.source = source
+                    source.resume()
+                }
+            }
+        }
     }
 
     /// Rollouts can first mention reasoning/text when the item is already complete.
@@ -621,8 +1125,6 @@ final class ModelActivityMonitor: @unchecked Sendable {
         defer { if let db { sqlite3_close(db) } }
         let url = home.appendingPathComponent("logs_2.sqlite")
         guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else { return }
-        // The per-thread index and inner LIMIT bound the work even with noisy debug logs.
-        // Inspect the latest item (including ends/tools), not the latest matching start.
         let sql = """
         SELECT ts + ts_nanos / 1000000000.0,
                NOT instr(body, ': ToolCall:') AND (instr(body, ?3 || 'reasoning" item_id="') OR instr(body, ?3 || 'message" item_id="'))
@@ -666,6 +1168,14 @@ final class ModelActivityMonitor: @unchecked Sendable {
     private func drain() {
         var more = false
         for file in files.values { if file.drain() { more = true } }
+        let agByPath = Dictionary(uniqueKeysWithValues: agRows.map { ($0.path, $0) })
+        for (path, file) in agFiles {
+            if file.drain() { more = true }
+            if let row = agByPath[path] {
+                let running = row.isRunning && (agAlive ?? true)
+                file.session.syncLifecycle(isRunning: running, updatedAt: row.updatedAt, fileModifiedAt: file.modifiedAt)
+            }
+        }
         if more { scheduleFlush() }
     }
 
@@ -689,32 +1199,76 @@ final class ModelActivityMonitor: @unchecked Sendable {
         unread = Set(state.persisted?.unread?.values.flatMap { $0 } ?? [])
     }
 
+    private struct UnifiedTask {
+        let model: String
+        let scope: UUID
+        let isGenerating: Bool
+        let isWaiting: Bool
+        let isQuiet: Bool
+        let isSubagent: Bool
+        let sample: ModelActivitySession.Sample?
+        let recentSamples: [ModelActivitySession.Sample]
+    }
+
     private func snapshot(now: TimeInterval) -> ModelActivitySnapshot {
         for file in files.values { file.session.pruneSamples(now: now) }
-        let active = files.filter { path, file in
-            file.session.isOpen && (writerPaths?.contains(path) ?? true)
-        }
-        let grouped = Dictionary(grouping: active) { $0.value.session.model }
+        for file in agFiles.values { file.session.pruneSamples(now: now) }
+
         let subagentPaths = Set(threads.filter { !$0.userVisible }.map(\.path))
+        var unified: [UnifiedTask] = []
+
+        for (path, file) in files where file.session.isOpen && (writerPaths?.contains(path) ?? true) {
+            let session = file.session
+            let start = streamStarts[session.scope].flatMap { ts in
+                ts > (session.streamBoundaryAt ?? .infinity) ? ts : nil
+            }
+            let at = max(start ?? -.infinity, session.lastOutputAt ?? -.infinity)
+            let generating = !session.isWaiting
+                && now >= at && now - at <= Self.sampleSeconds
+                && (writerPaths != nil || now - file.modifiedAt <= Self.activeSeconds)
+            unified.append(UnifiedTask(
+                model: session.model.isEmpty ? "Codex" : session.model,
+                scope: session.scope,
+                isGenerating: generating,
+                isWaiting: session.isWaiting,
+                isQuiet: writerPaths == nil && now - file.modifiedAt > Self.activeSeconds,
+                isSubagent: subagentPaths.contains(path),
+                sample: session.sample,
+                recentSamples: session.recentSamples
+            ))
+        }
+
+        let agSubagentPaths = Set(agRows.filter { !$0.userVisible }.map(\.path))
+        let agRunningPaths = Set(agRows.filter(\.isRunning).map(\.path))
+        if agAlive != false {
+            for (path, file) in agFiles where file.session.isOpen && agRunningPaths.contains(path) {
+                let session = file.session
+                let at = session.lastOutputAt ?? -.infinity
+                let generating = !session.isWaiting
+                    && now >= at && now - at <= Self.sampleSeconds
+                    && (agAlive != nil || now - file.modifiedAt <= Self.activeSeconds)
+                unified.append(UnifiedTask(
+                    model: session.model.isEmpty ? "Antigravity" : session.model,
+                    scope: session.scope,
+                    isGenerating: generating,
+                    isWaiting: session.isWaiting,
+                    isQuiet: agAlive == nil && now - file.modifiedAt > Self.activeSeconds,
+                    isSubagent: agSubagentPaths.contains(path),
+                    sample: session.sample,
+                    recentSamples: session.recentSamples
+                ))
+            }
+        }
+
+        let grouped = Dictionary(grouping: unified, by: \.model)
         var totalOutput = 0.0, totalDuration = 0.0
         var measuredScopes = Set<UUID>()
         let rows = grouped.map { model, members -> ModelActivityRow in
-            let generating = members.filter {
-                let session = $0.value.session
-                let start = streamStarts[session.scope].flatMap { ts in
-                    ts > (session.streamBoundaryAt ?? .infinity) ? ts : nil
-                }
-                let at = max(start ?? -.infinity, session.lastOutputAt ?? -.infinity)
-                guard !session.isWaiting,
-                      now >= at, now - at <= Self.sampleSeconds else { return false }
-                return writerPaths != nil || now - $0.value.modifiedAt <= Self.activeSeconds
-            }
-            let samples = members.compactMap(\.value.session.sample).filter { now >= $0.at && now - $0.at <= Self.sampleSeconds }
+            let generating = members.filter(\.isGenerating)
+            let samples = members.compactMap(\.sample).filter { now >= $0.at && now - $0.at <= Self.sampleSeconds }
             let inputs = samples.compactMap(\.input)
-            // Retain smoothing history, but only the current model of a task
-            // that is generating now may contribute to either TPS readout.
             let responses = generating.flatMap { member in
-                member.value.session.recentSamples.filter { $0.model == model && now >= $0.at }.map { (member.value.session.scope, $0) }
+                member.recentSamples.filter { ($0.model.isEmpty ? model : $0.model) == model && now >= $0.at }.map { (member.scope, $0) }
             }
             let duration = responses.reduce(0.0) { $0 + ($1.1.duration ?? 0) }
             let output = responses.reduce(0.0) { $0 + Double($1.1.output) }
@@ -722,22 +1276,38 @@ final class ModelActivityMonitor: @unchecked Sendable {
             measuredScopes.formUnion(contributors)
             totalOutput += output
             totalDuration += duration
-            return ModelActivityRow(model: model.isEmpty ? "Codex" : model, tasks: members.count,
+            return ModelActivityRow(
+                model: model,
+                tasks: members.count,
                 generating: generating.count,
                 inputTokens: inputs.isEmpty ? nil : inputs.reduce(0, +),
                 inputTasks: inputs.count,
                 outputTPS: duration > 0 ? output / duration : nil,
                 measuredTasks: contributors.count,
-                quietTasks: writerPaths == nil ? members.filter { now - $0.value.modifiedAt > Self.activeSeconds }.count : 0,
+                quietTasks: members.filter(\.isQuiet).count,
                 responseSamples: responses.count,
-                subagentTasks: members.filter { subagentPaths.contains($0.key) }.count,
-                toolWaitingTasks: members.filter { $0.value.session.isWaiting }.count)
+                subagentTasks: members.filter(\.isSubagent).count,
+                toolWaitingTasks: members.filter(\.isWaiting).count
+            )
         }.sorted { $0.model.localizedStandardCompare($1.model) == .orderedAscending }
-        let hasUnread = (!available && threads.isEmpty && !unread.isEmpty)
+
+        let codexHasUnread = (!available && threads.isEmpty && !unread.isEmpty)
             || threads.contains { $0.userVisible && unread.contains($0.id) && now >= $0.updatedAt && now - $0.updatedAt <= 86_400 }
-        return ModelActivitySnapshot(availability: available ? .ready : .unavailable, rows: rows, hasUnread: hasUnread,
+        let agHasUnread = agRows.contains { row in
+            guard row.userVisible, !row.isRunning, row.stepCount > 0,
+                  now >= row.updatedAt, now - row.updatedAt <= 86_400,
+                  let viewed = agAnnotations[row.id]?.lastViewedAt else { return false }
+            return row.updatedAt - viewed > 1.0
+        }
+        let isReady = antigravityHome == nil ? available : (available || agAvailable)
+        return ModelActivitySnapshot(
+            availability: isReady ? .ready : .unavailable,
+            rows: rows,
+            hasUnread: codexHasUnread || agHasUnread,
             overallTPS: totalDuration > 0 ? totalOutput / totalDuration : nil,
-            openScopes: Set(active.values.map { $0.session.scope }), measuredScopes: measuredScopes)
+            openScopes: Set(unified.map(\.scope)),
+            measuredScopes: measuredScopes
+        )
     }
 
     private func publish(now: TimeInterval) {

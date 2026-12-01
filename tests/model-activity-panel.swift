@@ -74,17 +74,18 @@ for mode in [CardThemeMode.dark, .light] {
         modelActivity: ModelActivitySnapshot(availability: .ready, rows: samples))
     let root = controller.view
     root.layoutSubtreeIfNeeded()
-    check(root.bounds.height == 524, "panel has stable space for model rows")
-    check(allViews(root).compactMap { $0 as? NSTextField }.contains { $0.stringValue == L10n.shared.t("fiveHours") }, "the full popover retains the 5-hour quota row")
+    check(root.bounds.height == 354, "single-provider panel has compact height without duplicate text rows")
     let activity = root.subviews.first { $0 is ModelActivityView }!
     let card = root.subviews.first { $0 is UsageCardView }!
     let bubble = root.subviews.first { $0 is ResetCreditsBubbleView }!
+    let resetBtn = allViews(card).compactMap { $0 as? NSButton }.first { !$0.isHidden }
+    check(resetBtn != nil && resetBtn!.attributedTitle.string.contains("2"), "reset-credits button lives directly inside the top card")
     let rowIdentities = allViews(activity).filter { $0 is NSTextField }.map(ObjectIdentifier.init)
     let scroll = allViews(activity).compactMap { $0 as? NSScrollView }.first!
     check(scroll.documentView!.isFlipped, "model list starts at the first model")
     check(scroll.documentView!.frame.height == 272, "all models are scrollable, not capped to two")
     check(scroll.documentView!.subviews.count == 8, "eight rows retained")
-    check(bubble.frame.minY >= 234 && activity.frame.maxY < 196, "coupon anchor and model panel do not overlap")
+    check(bubble.frame.minY >= 130 && bubble.frame.maxY <= root.bounds.height - 8 && activity.frame.maxY <= 190, "coupon bubble stays inside panel bounds")
     let labels = allViews(activity).compactMap { $0 as? NSTextField }
     let tps = labels.first { $0.stringValue == "≈ 123 TPS" }!
     let input = labels.first { $0.stringValue == (chinese ? "输入 24.0k tok [2/3]" : "Input 24.0k tok [2/3]") }!
@@ -321,4 +322,118 @@ check(statusText(statusButton).hasSuffix("— TPS"), "losing monitoring clears a
     check(unchanged == rollout + returned, "no new rollout output or settlement was needed to restore the number")
 }
 try checkStreamingMenu()
+
+let agJSON = """
+{
+  "active": "main",
+  "pending": null,
+  "accounts": [
+    {
+      "alias": "main",
+      "active": true,
+      "stale": false,
+      "email": "alpha@example.com",
+      "plan": "Google AI Ultra",
+      "credits": 0,
+      "updated_at": 1796030400,
+      "groups": [
+        {
+          "name": "Gemini",
+          "buckets": [
+            {"window": "5h", "remaining_fraction": 0.882, "reset_time": "2026-11-30T16:37:59+00:00", "disabled": false},
+            {"window": "weekly", "remaining_fraction": 0.866, "reset_time": "2026-12-03T15:00:52+00:00", "disabled": false}
+          ]
+        },
+        {
+          "name": "Claude/GPT",
+          "buckets": [
+            {"window": "5h", "remaining_fraction": 1.0, "reset_time": null, "disabled": false},
+            {"window": "weekly", "remaining_fraction": 1.0, "reset_time": null, "disabled": false}
+          ]
+        }
+      ]
+    },
+    {
+      "alias": "backup",
+      "active": false,
+      "stale": false,
+      "email": "beta@example.com",
+      "plan": "Google AI Ultra",
+      "credits": 250,
+      "updated_at": 1796030400,
+      "groups": [
+        {
+          "name": "Gemini",
+          "buckets": [
+            {"window": "5h", "remaining_fraction": 1.0, "reset_time": "2026-11-30T17:44:59+00:00", "disabled": false},
+            {"window": "weekly", "remaining_fraction": 0.254, "reset_time": "2026-12-03T09:47:14+00:00", "disabled": false}
+          ]
+        },
+        {
+          "name": "Claude/GPT",
+          "buckets": [
+            {"window": "5h", "remaining_fraction": 0.0, "reset_time": "2026-11-30T18:00:00+00:00", "disabled": false},
+            {"window": "weekly", "remaining_fraction": 0.998, "reset_time": null, "disabled": false}
+          ]
+        }
+      ]
+    }
+  ]
+}
+""".data(using: .utf8)!
+
+let parsedAG = AntigravityUsageFetcher.parse(agJSON)
+check(parsedAG != nil && parsedAG?.accounts.count == 2, "parses Antigravity JSON")
+check(parsedAG?.activeAccount?.alias == "main", "selects only the active Antigravity account for widget display")
+check(parsedAG?.activeAccount?.badgePlanText == "ULTRA", "formats Google AI Ultra badge matching Codex plan style")
+check(parsedAG?.bottleneckWeeklyText == "87%", "selects the lowest active weekly pool for menu bar readout")
+check(parsedAG?.accounts[1].groups[1].weekly?.shortPercentText == "99%", "near-full fraction does not round up to 100%")
+
+let dualStatusButton = statusDelegate.readmeSampleStatusButton(for: statusSummary, activity: activity(86.4), antigravity: parsedAG)!
+check(statusText(dualStatusButton).hasPrefix("\u{FFFC} 85% · 87% \u{FFFC}") && statusText(dualStatusButton).hasSuffix("86 TPS"),
+    "menu bar shows both active Codex and active Antigravity bottleneck weekly quotas alongside unified TPS")
+
+let mixedVendorRows = [
+    ModelActivityRow(model: "claude-sonnet-4-6", tasks: 1, generating: 0, inputTokens: 14000, inputTasks: 1, outputTPS: nil, measuredTasks: 0, toolWaitingTasks: 1),
+    ModelActivityRow(model: "gemini-4-carbon-high", tasks: 2, generating: 2, inputTokens: 94300, inputTasks: 2, outputTPS: 31.4, measuredTasks: 2, responseSamples: 4),
+    ModelActivityRow(model: "gpt-6.2-sol", tasks: 2, generating: 1, inputTokens: 534100, inputTasks: 2, outputTPS: 49.2, measuredTasks: 1, responseSamples: 3, subagentTasks: 1)
+]
+
+for mode in [CardThemeMode.dark, .light] {
+    let agController = CodexPanelViewController(
+        summary: try readmeSampleSummary(),
+        errorText: nil,
+        target: sampleTarget,
+        refreshAction: sampleAction,
+        openAction: sampleAction,
+        quitAction: sampleAction,
+        languageAction: sampleAction,
+        themeAction: sampleAction,
+        resetCreditsAction: sampleAction,
+        trainStyleIndex: 0,
+        trainStartTime: 0,
+        themeMode: mode,
+        trainSegmentMask: 0,
+        showResetCreditsDetail: true,
+        dismissResetCredits: {},
+        trainClickAction: {},
+        animationSettingsAction: { _, _ in },
+        modelActivity: ModelActivitySnapshot(availability: .ready, rows: mixedVendorRows, overallTPS: 38.6),
+        antigravity: parsedAG
+    )
+    let root = agController.view
+    root.layoutSubtreeIfNeeded()
+    check(root.bounds.height == 482, "dual-provider top card fits active Codex + active Antigravity cleanly")
+    let card = root.subviews.first { $0 is UsageCardView } as! UsageCardView
+    let activity = root.subviews.first { $0 is ModelActivityView }!
+    let bubble = root.subviews.first { $0 is ResetCreditsBubbleView }!
+    check(activity.frame.maxY < card.frame.minY, "ModelActivityView sits cleanly below unified UsageCardView")
+    check(bubble.frame.minY > activity.frame.maxY && bubble.frame.maxY < root.bounds.height, "reset-credits bubble opens cleanly without colliding with ModelActivityView")
+    let allStrings = allViews(root).compactMap { ($0 as? NSTextField)?.stringValue }
+    check(!allStrings.contains { $0.contains("backup") || $0.contains("beta@example.com") }, "parked Antigravity accounts are never rendered in the widget")
+    check(allStrings.contains("claude-sonnet-4-6") && allStrings.contains("gemini-4-carbon-high") && allStrings.contains("gpt-6.2-sol"),
+        "local model TPS lists models across all vendors together without vendor segregation")
+    try writeReadmeSamplePNG(view: root, to: output.appendingPathComponent("antigravity-\(mode.rawValue).png"))
+}
+
 print("model-activity-panel (\(L10n.shared.effectiveCode)): \(checks) assertions passed")

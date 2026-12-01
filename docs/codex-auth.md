@@ -10,6 +10,32 @@ Codex Auth is a local Codex account manager. It stores private auth snapshots ou
 | `~/.codex/accounts/registry.json` | Codex account registry when available. |
 | `~/.codex-ac` | Codex Auth local account store. |
 
+## Antigravity accounts
+
+Keep each Google account's official Antigravity sign-in in the macOS Keychain. These aliases are separate from Codex accounts: `ca ag s work` changes Antigravity; `ca s work` still changes Codex.
+
+```sh
+ca ag add personal   # name the current login; if signed out, sign in once
+ca ag add work       # choose the second Google account in the official sign-in
+ca ag ll             # concurrent overview of all aliases; * marks the active login
+ca ag ll --refresh   # force a fresh report for all saved aliases
+ca ag ll --cached    # local snapshots only; no Keychain secret read or network
+ca ag ll --json      # JSON summary of all aliases for scripts
+ca ag ll --active-only --json # active-account JSON summary used by Codex Balance
+ca ag s personal     # reuse the first login without opening Google sign-in
+ca ag s work
+```
+
+No second save command is needed after sign-in. If you change your mind before completing it, use `ca ag cancel` or switch back to a saved alias. The list recognizes a newly signed-in account and can show its quota even before the alias is bound. Listing never writes a Keychain item; `ca ag current` or the next account-management operation completes the binding. An existing, unnamed login is never overwritten to make a switch: give it its own alias first.
+
+`ca ag`, `ca ag list`, and `ca ag ll` show the email and plan reported by Google, account-level Credits, and one row per model group. **5H LEFT** and **WEEK LEFT** are the remaining quota in each group's own window, followed by the local reset time when known. For example, exhausting Gemini does not mean the Claude/GPT bucket is empty. A reported zero is shown as `0` or `0%`; `?` means unknown, not zero or unlimited.
+
+The list queries both the active Google login (`*`) and parked aliases concurrently without switching the active Keychain slot or disturbing a running desktop app. It reuses quota and Credits for 60 seconds and account details for 24 hours; `--refresh` skips both intervals, and `--cached` reads local snapshots only. If a stored access token has expired, `ca ag` exchanges its `refresh_token` in memory against Google's OAuth token endpoint (using the OAuth client embedded in the installed `agy` binary) and queries the Cloud Code Assist quota endpoints (`daily-cloudcode-pa.googleapis.com` / `cloudcode-pa.googleapis.com`). Only sanitized summary fields and timestamps are persisted under `~/.codex-ac/antigravity/usage/` (mode `0600`); tokens are never written to disk. A failed refresh retains the last good data and appends `!` to **UPDATED**.
+
+Finish active tasks first. A switch requests a normal quit and reopens the desktop app if it was open; if it was closed, it stays closed. The switch stops rather than killing a running `agy` or IDE Antigravity language server. Selecting the already active alias does not restart anything. On a CLI-only Mac, adding a new login uses the official `agy acp --login` flow if available.
+
+Switching changes only Keychain metadata. The saved item retains its OAuth payload, access controls and in-place renewals; there is no token export, file fallback, or call to Google's logout endpoint. macOS can ask for Keychain permission. Google can still expire or revoke a login; sign in again if Google asks. If signing in outside `ca ag` replaces an item and removes its alias marker, explicitly name the current login again. This works with the personal Google sign-in used by Antigravity App 2.36 and `agy` 1.5, not API-key or ADC identities. It does not copy chats, browser cookies, projects, or credentials between users or machines. Google documents the [shared sign-in across Antigravity surfaces](https://antigravity.google/docs/install/).
+
 ## Common commands
 
 ```bash
@@ -145,6 +171,6 @@ The profile's `usage_url` is also a trust boundary. Codex Balance sends the prof
 - The repository contains only source code and install scripts.
 - Registry/cache/status files should not be committed.
 - Keepalive status logs must not contain OAuth payloads or complete token values.
-- The CLI wrapper and runtime trust `python3`, `codex`, `codex-auth`, `node`, `curl`, `osascript`, and `open` resolved from `PATH`, plus documented fixed macOS tools. Review executable lookup as part of the local trust boundary.
+- The CLI wrapper and runtime trust `python3`, `codex`, `codex-auth`, `agy`, `node`, `curl`, `osascript`, and `open` resolved from `PATH`, plus documented fixed macOS tools. Review executable lookup as part of the local trust boundary.
 
 See [Security Policy](../SECURITY.md) for the complete sensitive-file inventory, network destinations, command-execution boundary, and vulnerability reporting path.

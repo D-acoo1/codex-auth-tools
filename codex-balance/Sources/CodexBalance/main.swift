@@ -1074,8 +1074,12 @@ final class UsageCardView: NSView {
         let index: Int
     }
 
-    private let summary: CodexUsageSummary
-    private let errorText: String?
+    private var summary: CodexUsageSummary?
+    private var errorText: String?
+    private var antigravity: AntigravityQuotaSnapshot?
+    private weak var resetCreditsTarget: AnyObject?
+    private let resetCreditsAction: Selector?
+    private let resetCreditsButton = NSButton()
     private var trainStyleIndex: Int
     private let trainStartTime: TimeInterval
     private let themeMode: CardThemeMode
@@ -1111,9 +1115,26 @@ final class UsageCardView: NSView {
         isFlyingSwordTheme ? CGFloat.pi : 0
     }
 
+    static func preferredHeight(for antigravity: AntigravityQuotaSnapshot?) -> CGFloat {
+        guard let antigravity, antigravity.hasDisplayableCurrent else {
+            return 160
+        }
+        let groupCount = max(1, antigravity.activeAccount?.groups.count ?? 1)
+        let agBandHeight = 44 + max(44, CGFloat(groupCount) * 32)
+        return 180 + agBandHeight
+    }
+
+    var resetTriggerFrame: NSRect {
+        let bTop = bounds.height - 22
+        return NSRect(x: 288, y: bTop - 90, width: 98, height: 16)
+    }
+
     init(
-        summary: CodexUsageSummary,
+        summary: CodexUsageSummary?,
         errorText: String?,
+        antigravity: AntigravityQuotaSnapshot? = nil,
+        resetCreditsTarget: AnyObject? = nil,
+        resetCreditsAction: Selector? = nil,
         trainStyleIndex: Int,
         trainStartTime: TimeInterval,
         themeMode: CardThemeMode,
@@ -1123,20 +1144,81 @@ final class UsageCardView: NSView {
     ) {
         self.summary = summary
         self.errorText = errorText
+        self.antigravity = antigravity
+        self.resetCreditsTarget = resetCreditsTarget
+        self.resetCreditsAction = resetCreditsAction
         self.trainStyleIndex = trainStyleIndex
         self.trainStartTime = trainStartTime
         self.themeMode = themeMode
         self.trainSegmentMask = trainSegmentMask & ((1 << Self.maximumTrainSegmentCount) - 1)
         self.onTrainClick = onTrainClick
         self.onAnimationSettingsRequest = onAnimationSettingsRequest
-        super.init(frame: NSRect(x: 0, y: 0, width: 410, height: 162))
+        let height = Self.preferredHeight(for: antigravity)
+        super.init(frame: NSRect(x: 0, y: 0, width: 410, height: height))
         wantsLayer = true
         layer?.masksToBounds = false
         toolTip = animationSettingsHint()
+        resetCreditsButton.isBordered = false
+        resetCreditsButton.alignment = .right
+        resetCreditsButton.target = resetCreditsTarget
+        resetCreditsButton.action = resetCreditsAction
+        resetCreditsButton.toolTip = L10n.shared.effectiveCode.hasPrefix("zh")
+            ? "查看每张重置券的到期日期和时间"
+            : "Show each reset credit expiration date and time"
+        addSubview(resetCreditsButton)
+        configureResetCreditsButton()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override var frame: NSRect {
+        didSet {
+            if frame.size != oldValue.size {
+                staticCardImage = nil
+                staticCardAppearanceKey = nil
+                configureResetCreditsButton()
+                if window != nil {
+                    stopTrainAnimation()
+                    startTrainAnimation()
+                }
+            }
+        }
+    }
+
+    func updateAntigravity(_ next: AntigravityQuotaSnapshot?) {
+        guard next != antigravity else { return }
+        antigravity = next
+        staticCardImage = nil
+        staticCardAppearanceKey = nil
+        needsDisplay = true
+        if window != nil {
+            stopTrainAnimation()
+            startTrainAnimation()
+        }
+    }
+
+    private func configureResetCreditsButton() {
+        guard let summary, !summary.isAPIAccount,
+              let count = summary.resetCreditsAvailable, count > 0,
+              resetCreditsTarget != nil, resetCreditsAction != nil else {
+            resetCreditsButton.isHidden = true
+            return
+        }
+        resetCreditsButton.isHidden = false
+        resetCreditsButton.frame = resetTriggerFrame
+        let text = L10n.shared.t("resetCredits") + " \(count)"
+        let tint = usesLightCardTheme
+            ? NSColor(calibratedRed: 0.12, green: 0.38, blue: 0.72, alpha: 1.0)
+            : NSColor(calibratedRed: 0.62, green: 0.90, blue: 1.0, alpha: 1.0)
+        let style = NSMutableParagraphStyle()
+        style.alignment = .right
+        resetCreditsButton.attributedTitle = NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
+            .foregroundColor: tint,
+            .paragraphStyle: style
+        ])
     }
 
     override func viewDidMoveToWindow() {
@@ -1144,6 +1226,7 @@ final class UsageCardView: NSView {
         if window == nil {
             stopTrainAnimation()
         } else {
+            configureResetCreditsButton()
             startTrainAnimation()
         }
     }
@@ -1152,6 +1235,7 @@ final class UsageCardView: NSView {
         super.viewDidChangeEffectiveAppearance()
         staticCardImage = nil
         staticCardAppearanceKey = nil
+        configureResetCreditsButton()
         needsDisplay = true
     }
 
@@ -1175,7 +1259,7 @@ final class UsageCardView: NSView {
     }
 
     private func cardCacheKey() -> String {
-        themeMode.rawValue + ":" + cardAppearanceKey().rawValue
+        themeMode.rawValue + ":" + cardAppearanceKey().rawValue + ":\(Int(bounds.height))"
     }
 
     private func cardAppearanceKey() -> NSAppearance.Name {
@@ -1206,40 +1290,190 @@ final class UsageCardView: NSView {
             path.fill()
         }
 
-        drawText(L10n.shared.t("title"), x: 24, y: 124, width: 120, height: 18, font: .systemFont(ofSize: 12, weight: .semibold), color: palette.title)
-        drawText(summary.plan.uppercased(), x: 338, y: 124, width: 52, height: 18, font: .systemFont(ofSize: 11, weight: .medium), color: palette.muted, alignment: .right)
+        let bTop = card.maxY - 12
+        drawCodexBand(topY: bTop, palette: palette)
 
-        drawDivider(x: 138, color: palette.divider)
-        drawDivider(x: 270, color: palette.divider)
-
-        if summary.isAPIAccount {
-            let api = summary.apiUsage
-            drawColumn(icon: .none, label: "Bal", value: apiAmount(api?.displayRemaining, unit: api?.unit), x: 24, labelColor: palette.label, valueColor: palette.primaryValue)
-            drawColumn(icon: .none, label: "Cost", value: apiAmount(api?.displayTodayCost, unit: api?.unit), x: 156, labelColor: palette.label, valueColor: palette.secondaryValue)
-            drawColumn(icon: .none, label: "Tok", value: compactNumber(api?.todayTokens ?? api?.totalTokens), x: 288, labelColor: palette.label, valueColor: palette.tertiaryValue)
-            drawText(L10n.shared.t("total") + " " + apiAmount(api?.displayTotalCost, unit: api?.unit), x: 24, y: 32, width: 116, height: 15, font: .systemFont(ofSize: 10.5, weight: .regular), color: palette.muted)
-            drawText(L10n.shared.t("total") + " " + compactNumber(api?.totalTokens), x: 156, y: 32, width: 116, height: 15, font: .systemFont(ofSize: 10.5, weight: .regular), color: palette.muted)
-        } else {
-            drawColumn(icon: .timer, label: "5h", value: quotaValue(summary.primaryRemaining, unlimited: summary.primaryUnlimited), x: 24, labelColor: palette.label, valueColor: palette.primaryValue)
-            drawColumn(icon: .week, label: "7d", value: percent(summary.secondaryRemaining), x: 156, labelColor: palette.label, valueColor: palette.secondaryValue)
-            let credits = summary.creditsUnlimited ? "∞" : (summary.creditsBalance ?? "0")
-            drawColumn(icon: .none, label: L10n.shared.t("credits"), value: credits, x: 288, labelColor: palette.label, valueColor: palette.tertiaryValue)
-            if let pReset = summary.primaryResetAfterSeconds {
-                drawResetBlock(seconds: pReset, timestamp: summary.primaryResetAt, x: 24, color: palette.muted)
-            }
-            if let sReset = summary.secondaryResetAfterSeconds {
-                drawResetBlock(seconds: sReset, timestamp: summary.secondaryResetAt, x: 156, color: palette.muted)
-            }
-        }
-        let update = timeString(summary.fetchedAt)
-        if let errorText {
-            drawText(errorText, x: 288, y: 32, width: 96, height: 16, font: .systemFont(ofSize: 10, weight: .regular), color: palette.error, alignment: .right)
-        } else {
-            drawText(update, x: 288, y: 32, width: 96, height: 16, font: .systemFont(ofSize: 10.5, weight: .regular), color: palette.muted, alignment: .right)
+        if let antigravity, antigravity.hasDisplayableCurrent {
+            let divY = bTop - 124
+            palette.divider.setStroke()
+            let hLine = NSBezierPath()
+            hLine.move(to: NSPoint(x: 24, y: divY))
+            hLine.line(to: NSPoint(x: 386, y: divY))
+            hLine.lineWidth = 1
+            hLine.stroke()
+            drawAntigravityBand(topY: divY - 10, minY: card.minY + 12, snapshot: antigravity, palette: palette)
         }
     }
 
+    private func drawBandHeader(provider: String, identity: String, badge: String, badgeColor: NSColor, y: CGFloat, palette: CardPalette) {
+        let attr = NSMutableAttributedString(string: provider, attributes: [
+            .font: NSFont.systemFont(ofSize: 12.5, weight: .bold),
+            .foregroundColor: palette.headerTitle
+        ])
+        if !identity.isEmpty {
+            attr.append(NSAttributedString(string: "  " + identity, attributes: [
+                .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+                .foregroundColor: palette.title
+            ]))
+        }
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingMiddle
+        attr.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: attr.length))
+        attr.draw(in: NSRect(x: 24, y: y, width: 272, height: 18))
+
+        if !badge.isEmpty {
+            drawText(badge, x: 300, y: y, width: 86, height: 18, font: .systemFont(ofSize: 11, weight: .semibold), color: badgeColor, alignment: .right)
+        }
+    }
+
+    private func drawCodexBand(topY bTop: CGFloat, palette: CardPalette) {
+        guard let summary else {
+            drawBandHeader(provider: "Codex", identity: "", badge: "", badgeColor: palette.muted, y: bTop - 18, palette: palette)
+            let msg = errorText ?? L10n.shared.t("loading")
+            drawText(msg, x: 24, y: bTop - 68, width: 362, height: 20, font: .systemFont(ofSize: 12, weight: .medium), color: errorText == nil ? palette.muted : palette.error)
+            return
+        }
+
+        let identity: String
+        if summary.isAPIAccount {
+            let host = summary.baseURL.map { $0.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "") }
+            identity = [summary.alias, host].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
+        } else {
+            identity = [summary.alias, summary.email].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
+        }
+        let planUpper = summary.plan.uppercased()
+        let badge: String
+        let badgeColor: NSColor
+        if summary.isAPIAccount {
+            badge = "API"
+            badgeColor = palette.muted
+        } else if !summary.allowed || summary.limitReached {
+            badge = L10n.shared.t("limitReached") + " · " + planUpper
+            badgeColor = palette.error
+        } else {
+            badge = planUpper
+            badgeColor = palette.muted
+        }
+        drawBandHeader(provider: "Codex", identity: identity, badge: badge, badgeColor: badgeColor, y: bTop - 18, palette: palette)
+
+        drawVerticalDivider(x: 144, minY: bTop - 98, maxY: bTop - 28, color: palette.divider)
+        drawVerticalDivider(x: 276, minY: bTop - 98, maxY: bTop - 28, color: palette.divider)
+
+        if summary.isAPIAccount {
+            let api = summary.apiUsage
+            drawColumnAt(icon: .none, label: "Bal", value: apiAmount(api?.displayRemaining, unit: api?.unit), x: 24, labelY: bTop - 42, valueY: bTop - 72, labelColor: palette.label, valueColor: palette.primaryValue)
+            drawColumnAt(icon: .none, label: "Cost", value: apiAmount(api?.displayTodayCost, unit: api?.unit), x: 156, labelY: bTop - 42, valueY: bTop - 72, labelColor: palette.label, valueColor: palette.secondaryValue)
+            drawColumnAt(icon: .none, label: "Tok", value: compactNumber(api?.todayTokens ?? api?.totalTokens), x: 288, labelY: bTop - 42, valueY: bTop - 72, labelColor: palette.label, valueColor: palette.tertiaryValue)
+            drawText(L10n.shared.t("total") + " " + apiAmount(api?.displayTotalCost, unit: api?.unit), x: 24, y: bTop - 91, width: 116, height: 14, font: .systemFont(ofSize: 10, weight: .regular), color: palette.muted)
+            drawText(L10n.shared.t("total") + " " + compactNumber(api?.totalTokens), x: 156, y: bTop - 91, width: 116, height: 14, font: .systemFont(ofSize: 10, weight: .regular), color: palette.muted)
+            if let apiErr = api?.error {
+                drawText(apiErr, x: 24, y: bTop - 107, width: 250, height: 14, font: .systemFont(ofSize: 9.5, weight: .regular), color: palette.error)
+            }
+        } else {
+            let pColor = (!summary.primaryUnlimited && (summary.primaryRemaining ?? 1) == 0) ? palette.error : palette.primaryValue
+            let sColor = ((summary.secondaryRemaining ?? 1) == 0) ? palette.error : palette.secondaryValue
+            drawColumnAt(icon: .timer, label: "5h", value: quotaValue(summary.primaryRemaining, unlimited: summary.primaryUnlimited), x: 24, labelY: bTop - 42, valueY: bTop - 72, labelColor: palette.label, valueColor: pColor)
+            drawColumnAt(icon: .week, label: "7d", value: percent(summary.secondaryRemaining), x: 156, labelY: bTop - 42, valueY: bTop - 72, labelColor: palette.label, valueColor: sColor)
+            let credits = formattedCredits(summary)
+            let creditsSize: CGFloat = credits.count > 8 ? 17.5 : (credits.count > 6 ? 20.5 : 24)
+            drawColumnAt(icon: .none, label: L10n.shared.t("credits"), value: credits, x: 288, width: 98, labelY: bTop - 42, valueY: bTop - 72, valueSize: creditsSize, labelColor: palette.label, valueColor: palette.tertiaryValue)
+
+            if !summary.primaryUnlimited, let pReset = summary.primaryResetAfterSeconds {
+                drawResetBlockAt(seconds: pReset, timestamp: summary.primaryResetAt, x: 24, topY: bTop - 91, color: palette.muted)
+            } else if summary.sparkPrimaryUsed != nil || (summary.sparkSecondaryUsed ?? 0) > 0 {
+                let sp = quotaValue(summary.sparkPrimaryRemaining, unlimited: summary.sparkPrimaryUnlimited)
+                let ss = percent(summary.sparkSecondaryRemaining)
+                drawText("Spark 5h \(sp)", x: 24, y: bTop - 91, width: 116, height: 14, font: .systemFont(ofSize: 9.5, weight: .regular), color: palette.muted)
+                drawText("Spark 7d \(ss)", x: 24, y: bTop - 106, width: 116, height: 14, font: .systemFont(ofSize: 9.5, weight: .regular), color: palette.muted)
+            }
+            if let sReset = summary.secondaryResetAfterSeconds {
+                drawResetBlockAt(seconds: sReset, timestamp: summary.secondaryResetAt, x: 156, topY: bTop - 91, color: palette.muted)
+            }
+        }
+
+        let hasCouponButton = !resetCreditsButton.isHidden
+        let stampY = hasCouponButton ? (bTop - 106) : (bTop - 91)
+        if let errorText {
+            drawText(errorText, x: 288, y: stampY, width: 98, height: 14, font: .systemFont(ofSize: 9.5, weight: .regular), color: palette.error, alignment: .right)
+        } else {
+            drawText(timeString(summary.fetchedAt), x: 288, y: stampY, width: 98, height: 14, font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular), color: palette.muted, alignment: .right)
+        }
+    }
+
+    private func drawAntigravityBand(topY aTop: CGFloat, minY: CGFloat, snapshot: AntigravityQuotaSnapshot, palette: CardPalette) {
+        let chinese = L10n.shared.effectiveCode.hasPrefix("zh")
+        guard let account = snapshot.activeAccount else {
+            let pending = snapshot.pendingAlias ?? ""
+            drawBandHeader(provider: "Antigravity", identity: pending, badge: "", badgeColor: palette.muted, y: aTop - 18, palette: palette)
+            let text = chinese ? "等待 Google 登录…" : "Waiting for Google sign-in…"
+            drawText(text, x: 24, y: aTop - 54, width: 362, height: 18, font: .systemFont(ofSize: 11.5, weight: .medium), color: palette.muted)
+            return
+        }
+
+        drawBandHeader(
+            provider: "Antigravity",
+            identity: account.displayIdentity,
+            badge: account.badgePlanText,
+            badgeColor: account.isStale ? palette.error : palette.muted,
+            y: aTop - 18,
+            palette: palette
+        )
+
+        drawIcon(.timer, in: NSRect(x: 24, y: aTop - 39, width: 13, height: 13), color: palette.label)
+        drawText("5h", x: 41, y: aTop - 41, width: 88, height: 15, font: .systemFont(ofSize: 10.5, weight: .medium), color: palette.label)
+        drawIcon(.week, in: NSRect(x: 156, y: aTop - 39, width: 13, height: 13), color: palette.label)
+        drawText("7d", x: 173, y: aTop - 41, width: 88, height: 15, font: .systemFont(ofSize: 10.5, weight: .medium), color: palette.label)
+        drawText(L10n.shared.t("credits"), x: 288, y: aTop - 41, width: 98, height: 15, font: .systemFont(ofSize: 10.5, weight: .medium), color: palette.label)
+
+        drawVerticalDivider(x: 144, minY: minY + 4, maxY: aTop - 27, color: palette.divider)
+        drawVerticalDivider(x: 276, minY: minY + 4, maxY: aTop - 27, color: palette.divider)
+
+        let creditsText = account.credits.map(String.init) ?? "—"
+        let creditsSize: CGFloat = creditsText.count > 7 ? 18 : 22
+        drawText(creditsText, x: 288, y: aTop - 69, width: 98, height: 26, font: .monospacedDigitSystemFont(ofSize: creditsSize, weight: .bold), color: palette.tertiaryValue)
+        if let updated = account.updatedAt {
+            drawText(timeString(updated), x: 288, y: minY, width: 98, height: 14, font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular), color: palette.muted, alignment: .right)
+        }
+
+        if account.groups.isEmpty {
+            drawText(chinese ? "未采集" : "Uncollected", x: 24, y: aTop - 68, width: 240, height: 18, font: .systemFont(ofSize: 11.5, weight: .medium), color: palette.muted)
+            return
+        }
+
+        for (idx, group) in account.groups.enumerated() {
+            let gTop = aTop - 44 - CGFloat(idx) * 32
+            let fiveText = group.fiveHour?.shortPercentText ?? "—"
+            let fiveColor = (group.fiveHour?.isExhausted == true) ? palette.error : palette.primaryValue
+            drawText(group.name, x: 24, y: gTop - 17, width: 68, height: 15, font: .systemFont(ofSize: 10.5, weight: .medium), color: palette.title)
+            drawText(fiveText, x: 84, y: gTop - 18, width: 54, height: 18, font: .monospacedDigitSystemFont(ofSize: 15, weight: .bold), color: fiveColor, alignment: .right)
+            if let r5 = group.fiveHour?.resetAt, let p5 = resetPoint(r5.timeIntervalSince1970) {
+                drawText(p5, x: 24, y: gTop - 30, width: 114, height: 12, font: .monospacedDigitSystemFont(ofSize: 9.5, weight: .regular), color: palette.muted, alignment: .right)
+            }
+
+            let weekText = group.weekly?.shortPercentText ?? "—"
+            let weekColor = (group.weekly?.isExhausted == true) ? palette.error : palette.secondaryValue
+            drawText(group.name, x: 156, y: gTop - 17, width: 68, height: 15, font: .systemFont(ofSize: 10.5, weight: .medium), color: palette.title)
+            drawText(weekText, x: 216, y: gTop - 18, width: 54, height: 18, font: .monospacedDigitSystemFont(ofSize: 15, weight: .bold), color: weekColor, alignment: .right)
+            if let rw = group.weekly?.resetAt, let pw = resetPoint(rw.timeIntervalSince1970) {
+                drawText(pw, x: 156, y: gTop - 30, width: 114, height: 12, font: .monospacedDigitSystemFont(ofSize: 9.5, weight: .regular), color: palette.muted, alignment: .right)
+            }
+        }
+    }
+
+    private func formattedCredits(_ summary: CodexUsageSummary) -> String {
+        if summary.creditsUnlimited { return "∞" }
+        guard let raw = summary.creditsBalance?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return "0"
+        }
+        guard let val = Double(raw) else { return raw }
+        if abs(val) < 0.005 { return "0" }
+        if abs(val - val.rounded()) < 0.005 { return String(format: "%.0f", val.rounded()) }
+        if abs(val) >= 100 { return String(format: "%.1f", val) }
+        return String(format: "%.2f", val)
+    }
+
     private struct CardPalette {
+        let headerTitle: NSColor
         let title: NSColor
         let muted: NSColor
         let label: NSColor
@@ -1253,7 +1487,8 @@ final class UsageCardView: NSView {
     private func cardPalette() -> CardPalette {
         if usesLightCardTheme {
             return CardPalette(
-                title: NSColor(calibratedRed: 0.17, green: 0.16, blue: 0.14, alpha: 0.82),
+                headerTitle: NSColor(calibratedRed: 0.14, green: 0.13, blue: 0.11, alpha: 0.94),
+                title: NSColor(calibratedRed: 0.17, green: 0.16, blue: 0.14, alpha: 0.80),
                 muted: NSColor(calibratedRed: 0.20, green: 0.18, blue: 0.16, alpha: 0.56),
                 label: NSColor(calibratedRed: 0.20, green: 0.18, blue: 0.16, alpha: 0.58),
                 primaryValue: NSColor(calibratedRed: 0.18, green: 0.43, blue: 0.32, alpha: 1.0),
@@ -1264,7 +1499,8 @@ final class UsageCardView: NSView {
             )
         }
         return CardPalette(
-            title: NSColor(white: 1, alpha: 0.72),
+            headerTitle: NSColor(white: 1, alpha: 0.94),
+            title: NSColor(white: 1, alpha: 0.74),
             muted: NSColor(white: 1, alpha: 0.56),
             label: NSColor(white: 1, alpha: 0.62),
             primaryValue: NSColor(calibratedRed: 0.20, green: 0.92, blue: 0.44, alpha: 1),
@@ -1690,7 +1926,18 @@ final class UsageCardView: NSView {
     }
 
     private var weeklyRemainingForSpeed: CGFloat {
-        CGFloat(max(0, min(100, summary.secondaryRemaining ?? 100)))
+        var candidates: [CGFloat] = []
+        if let codex = summary?.secondaryRemaining {
+            candidates.append(CGFloat(codex))
+        }
+        if let active = antigravity?.activeAccount {
+            for group in active.groups {
+                if let weekly = group.weekly, !weekly.disabled, let frac = weekly.remainingFraction {
+                    candidates.append(CGFloat(frac * 100))
+                }
+            }
+        }
+        return max(0, min(100, candidates.min() ?? 100))
     }
 
     private var isTrainBrokenDown: Bool {
@@ -1993,14 +2240,25 @@ final class UsageCardView: NSView {
         case none
     }
 
-    private func drawColumn(icon: ColumnIcon, label: String, value: String, x: CGFloat, labelColor: NSColor, valueColor: NSColor) {
+    private func drawColumnAt(
+        icon: ColumnIcon,
+        label: String,
+        value: String,
+        x: CGFloat,
+        width: CGFloat = 112,
+        labelY: CGFloat,
+        valueY: CGFloat,
+        valueSize: CGFloat = 24,
+        labelColor: NSColor,
+        valueColor: NSColor
+    ) {
         if icon != .none {
-            drawIcon(icon, in: NSRect(x: x, y: 92, width: 14, height: 14), color: labelColor)
-            drawText(label, x: x + 18, y: 90, width: 87, height: 16, font: .systemFont(ofSize: 11, weight: .medium), color: labelColor)
+            drawIcon(icon, in: NSRect(x: x, y: labelY + 2, width: 14, height: 14), color: labelColor)
+            drawText(label, x: x + 18, y: labelY, width: width - 18, height: 16, font: .systemFont(ofSize: 11, weight: .medium), color: labelColor)
         } else {
-            drawText(label, x: x, y: 90, width: 105, height: 16, font: .systemFont(ofSize: 11, weight: .medium), color: labelColor)
+            drawText(label, x: x, y: labelY, width: width, height: 16, font: .systemFont(ofSize: 11, weight: .medium), color: labelColor)
         }
-        drawText(value, x: x, y: 62, width: 112, height: 28, font: .monospacedDigitSystemFont(ofSize: 24, weight: .bold), color: valueColor)
+        drawText(value, x: x, y: valueY, width: width, height: 28, font: .monospacedDigitSystemFont(ofSize: valueSize, weight: .bold), color: valueColor)
     }
 
     private func drawIcon(_ icon: ColumnIcon, in rect: NSRect, color: NSColor) {
@@ -2047,19 +2305,19 @@ final class UsageCardView: NSView {
         ])
     }
 
-    private func drawDivider(x: CGFloat, color: NSColor) {
+    private func drawVerticalDivider(x: CGFloat, minY: CGFloat, maxY: CGFloat, color: NSColor) {
         color.setStroke()
         let path = NSBezierPath()
-        path.move(to: NSPoint(x: x, y: 54))
-        path.line(to: NSPoint(x: x, y: 106))
+        path.move(to: NSPoint(x: x, y: minY))
+        path.line(to: NSPoint(x: x, y: maxY))
         path.lineWidth = 1
         path.stroke()
     }
 
-    private func drawResetBlock(seconds: Int, timestamp: TimeInterval?, x: CGFloat, color: NSColor) {
-        drawText(duration(seconds), x: x, y: 32, width: 116, height: 15, font: .systemFont(ofSize: 10.5, weight: .regular), color: color)
+    private func drawResetBlockAt(seconds: Int, timestamp: TimeInterval?, x: CGFloat, topY: CGFloat, color: NSColor) {
+        drawText(duration(seconds), x: x, y: topY, width: 116, height: 14, font: .systemFont(ofSize: 10, weight: .regular), color: color)
         let point = resetPoint(timestamp) ?? L10n.shared.t("unknown")
-        drawText(point, x: x, y: 18, width: 116, height: 15, font: .systemFont(ofSize: 10.5, weight: .regular), color: color)
+        drawText(point, x: x, y: topY - 14, width: 116, height: 14, font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular), color: color)
     }
 
 
@@ -2171,6 +2429,7 @@ final class ResetCreditsBubbleView: NSView {
     private let summary: CodexUsageSummary
     private let panelLight: Bool
     private let arrowTipX: CGFloat
+    private let pointsUp: Bool
     private let arrowHeight: CGFloat = 7
 
     fileprivate static func preferredWidth(for summary: CodexUsageSummary) -> CGFloat {
@@ -2188,10 +2447,11 @@ final class ResetCreditsBubbleView: NSView {
         return min(maximumWidth, max(minimumWidth, widestLine + horizontalTextPadding))
     }
 
-    init(frame frameRect: NSRect, summary: CodexUsageSummary, panelLight: Bool, arrowTipX: CGFloat) {
+    init(frame frameRect: NSRect, summary: CodexUsageSummary, panelLight: Bool, arrowTipX: CGFloat, pointsUp: Bool = false) {
         self.summary = summary
         self.panelLight = panelLight
         self.arrowTipX = arrowTipX
+        self.pointsUp = pointsUp
         super.init(frame: frameRect)
         wantsLayer = false
         addDateLines()
@@ -2208,7 +2468,9 @@ final class ResetCreditsBubbleView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         let arrowHalfWidth: CGFloat = 7
-        let bodyRect = NSRect(x: 0, y: arrowHeight, width: bounds.width, height: bounds.height - arrowHeight)
+        let bodyRect = pointsUp
+            ? NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height - arrowHeight)
+            : NSRect(x: 0, y: arrowHeight, width: bounds.width, height: bounds.height - arrowHeight)
         let fill = panelLight ? NSColor(calibratedWhite: 1.0, alpha: 0.96) : NSColor(calibratedWhite: 0.08, alpha: 0.97)
         let stroke = panelLight ? NSColor(calibratedWhite: 0.0, alpha: 0.14) : NSColor.white.withAlphaComponent(0.16)
         let arrowX = max(14, min(bounds.width - 14, arrowTipX))
@@ -2219,9 +2481,11 @@ final class ResetCreditsBubbleView: NSView {
         let maxY = bodyRect.maxY - 0.5
         let radius: CGFloat = 9
         path.move(to: NSPoint(x: minX + radius, y: minY))
-        path.line(to: NSPoint(x: arrowX - arrowHalfWidth, y: minY))
-        path.line(to: NSPoint(x: arrowX, y: 0.5))
-        path.line(to: NSPoint(x: arrowX + arrowHalfWidth, y: minY))
+        if !pointsUp {
+            path.line(to: NSPoint(x: arrowX - arrowHalfWidth, y: minY))
+            path.line(to: NSPoint(x: arrowX, y: 0.5))
+            path.line(to: NSPoint(x: arrowX + arrowHalfWidth, y: minY))
+        }
         path.line(to: NSPoint(x: maxX - radius, y: minY))
         path.curve(
             to: NSPoint(x: maxX, y: minY + radius),
@@ -2234,6 +2498,11 @@ final class ResetCreditsBubbleView: NSView {
             controlPoint1: NSPoint(x: maxX, y: maxY - radius * 0.45),
             controlPoint2: NSPoint(x: maxX - radius * 0.45, y: maxY)
         )
+        if pointsUp {
+            path.line(to: NSPoint(x: arrowX + arrowHalfWidth, y: maxY))
+            path.line(to: NSPoint(x: arrowX, y: bounds.height - 0.5))
+            path.line(to: NSPoint(x: arrowX - arrowHalfWidth, y: maxY))
+        }
         path.line(to: NSPoint(x: minX + radius, y: maxY))
         path.curve(
             to: NSPoint(x: minX, y: maxY - radius),
@@ -2260,7 +2529,8 @@ final class ResetCreditsBubbleView: NSView {
         let lineGap: CGFloat = 2
         let bodyHeight = bounds.height - arrowHeight
         let totalLineHeight = CGFloat(lines.count) * lineHeight + CGFloat(max(0, lines.count - 1)) * lineGap
-        let firstLineY = arrowHeight + max(0, (bodyHeight - totalLineHeight) / 2)
+        let baseOffset = pointsUp ? 0 : arrowHeight
+        let firstLineY = baseOffset + max(0, (bodyHeight - totalLineHeight) / 2)
         for (index, line) in lines.enumerated() {
             let field = NSTextField(labelWithString: "")
             field.frame = NSRect(
@@ -2516,6 +2786,10 @@ final class CodexPanelViewController: NSViewController {
     private weak var cardView: UsageCardView?
     private var modelActivityView: ModelActivityView?
 
+    static func preferredHeight(for antigravity: AntigravityQuotaSnapshot?) -> CGFloat {
+        194 + UsageCardView.preferredHeight(for: antigravity)
+    }
+
     init(
         summary: CodexUsageSummary?,
         errorText: String?,
@@ -2534,83 +2808,42 @@ final class CodexPanelViewController: NSViewController {
         dismissResetCredits: @escaping () -> Void,
         trainClickAction: @escaping () -> Void,
         animationSettingsAction: @escaping (UsageCardView, NSPoint) -> Void,
-        modelActivity: ModelActivitySnapshot = ModelActivitySnapshot()
+        modelActivity: ModelActivitySnapshot = ModelActivitySnapshot(),
+        antigravity: AntigravityQuotaSnapshot? = nil
     ) {
         super.init(nibName: nil, bundle: nil)
         let l = L10n.shared
-        let root = ThemePanelView(frame: NSRect(x: 0, y: 0, width: 410, height: 404 + ModelActivityView.panelSpace), themeMode: themeMode)
+        let cardHeight = UsageCardView.preferredHeight(for: antigravity)
+        let panelHeight = 194 + cardHeight
+        let root = ThemePanelView(frame: NSRect(x: 0, y: 0, width: 410, height: panelHeight), themeMode: themeMode)
         root.appearance = panelAppearance(for: themeMode)
         root.wantsLayer = true
         root.layer?.backgroundColor = NSColor.clear.cgColor
         let panelLight = themeMode.usesLightTheme(for: root.effectiveAppearance)
         let primaryTextColor = panelLight ? NSColor(calibratedRed: 0.16, green: 0.15, blue: 0.13, alpha: 0.86) : NSColor.labelColor
         let secondaryTextColor = panelLight ? NSColor(calibratedRed: 0.22, green: 0.20, blue: 0.18, alpha: 0.62) : NSColor.secondaryLabelColor
-        let tertiaryTextColor = panelLight ? NSColor(calibratedRed: 0.24, green: 0.22, blue: 0.20, alpha: 0.42) : NSColor.tertiaryLabelColor
 
-        if let summary {
-            let card = UsageCardView(
-                summary: summary,
-                errorText: errorText,
-                trainStyleIndex: trainStyleIndex,
-                trainStartTime: trainStartTime,
-                themeMode: themeMode,
-                trainSegmentMask: trainSegmentMask,
-                onTrainClick: trainClickAction,
-                onAnimationSettingsRequest: animationSettingsAction
-            )
-            card.frame = NSRect(x: 0, y: 232, width: 410, height: 162)
-            root.addSubview(card)
-            cardView = card
+        let card = UsageCardView(
+            summary: summary,
+            errorText: errorText,
+            antigravity: antigravity,
+            resetCreditsTarget: (summary?.resetCreditsAvailable ?? 0) > 0 ? target : nil,
+            resetCreditsAction: resetCreditsAction,
+            trainStyleIndex: trainStyleIndex,
+            trainStartTime: trainStartTime,
+            themeMode: themeMode,
+            trainSegmentMask: trainSegmentMask,
+            onTrainClick: trainClickAction,
+            onAnimationSettingsRequest: animationSettingsAction
+        )
+        card.frame = NSRect(x: 0, y: 194, width: 410, height: cardHeight)
+        root.addSubview(card)
+        cardView = card
 
-            let accountText = l.t("account") + " " + [summary.alias, summary.email].compactMap { $0 }.joined(separator: " · ")
-            root.addSubview(label(accountText, x: 22, y: 208, width: 360, height: 18, size: 12, weight: .semibold, color: primaryTextColor))
-            let statusPlan = l.t("status") + " " + statusText(summary) + " · " + l.t("plan") + " " + summary.plan.uppercased()
-            root.addSubview(label(statusPlan, x: 22, y: 186, width: 360, height: 16, size: 11, color: secondaryTextColor))
-
-            if summary.isAPIAccount {
-                let api = summary.apiUsage
-                addInfoRow(root, y: 156, title: l.t("balance"), value: apiAmount(api?.displayRemaining, unit: api?.unit), detail: quotaDetail(api), primaryColor: primaryTextColor, secondaryColor: secondaryTextColor)
-                addInfoRow(root, y: 126, title: l.t("cost"), value: l.t("todayPrefix") + " " + apiAmount(api?.displayTodayCost, unit: api?.unit), detail: l.t("totalPrefix") + " " + apiAmount(api?.displayTotalCost, unit: api?.unit), primaryColor: primaryTextColor, secondaryColor: secondaryTextColor)
-                addInfoRow(root, y: 96, title: l.t("tokens"), value: l.t("todayPrefix") + " " + compactNumber(api?.todayTokens), detail: l.t("totalPrefix") + " " + compactNumber(api?.totalTokens), primaryColor: primaryTextColor, secondaryColor: secondaryTextColor)
-                let detail = apiDetailLine(api)
-                root.addSubview(label(detail, x: 22, y: 76, width: 360, height: 14, size: 10.5, color: api?.error == nil ? tertiaryTextColor : .systemOrange))
-            } else {
-                addInfoRow(root, y: 156, title: l.t("fiveHours"), value: remainingLine(summary.primaryRemaining, unlimited: summary.primaryUnlimited), detail: summary.primaryUnlimited ? "" : resetLine(after: summary.primaryResetAfterSeconds, at: summary.primaryResetAt), primaryColor: primaryTextColor, secondaryColor: secondaryTextColor)
-                addInfoRow(root, y: 126, title: l.t("weeklyQuota"), value: remainingLine(summary.secondaryRemaining), detail: resetLine(after: summary.secondaryResetAfterSeconds, at: summary.secondaryResetAt), primaryColor: primaryTextColor, secondaryColor: secondaryTextColor)
-                let credits = summary.creditsUnlimited ? l.t("unlimited") : (summary.creditsBalance ?? l.t("unknown"))
-                let resetCredits = summary.resetCreditsAvailable.map { l.t("resetCredits") + " \($0)" } ?? (l.t("resetCredits") + " " + l.t("unknown"))
-                addInfoRow(
-                    root,
-                    y: 96,
-                    title: l.t("credits"),
-                    value: credits,
-                    detail: resetCredits,
-                    primaryColor: primaryTextColor,
-                    secondaryColor: secondaryTextColor,
-                    detailTarget: (summary.resetCreditsAvailable ?? 0) > 0 ? target : nil,
-                    detailAction: resetCreditsAction
-                )
-
-                if summary.sparkPrimaryUnlimited || summary.sparkPrimaryUsed != nil || summary.sparkSecondaryUsed != nil {
-                    let spark = "5h " + remainingLine(summary.sparkPrimaryRemaining, unlimited: summary.sparkPrimaryUnlimited) + " · 7d " + remainingLine(summary.sparkSecondaryRemaining)
-                    root.addSubview(label("Spark " + spark, x: 22, y: 76, width: 360, height: 14, size: 10.5, color: tertiaryTextColor))
-                }
-            }
-        } else {
-            let loading = NSTextField(labelWithString: l.t("loading"))
-            loading.frame = NSRect(x: 22, y: 282, width: 300, height: 22)
-            loading.font = .systemFont(ofSize: 14, weight: .medium)
-            loading.textColor = primaryTextColor
-            root.addSubview(loading)
-        }
-
-        if let errorText {
-            let error = NSTextField(labelWithString: errorText)
-            error.frame = NSRect(x: 22, y: 76, width: 360, height: 16)
-            error.font = .systemFont(ofSize: 11, weight: .regular)
-            error.textColor = .systemOrange
-            root.addSubview(error)
-        }
+        let activity = ModelActivityView(frame: NSRect(x: 22, y: 82, width: 366, height: 108), primary: primaryTextColor, secondary: secondaryTextColor, light: panelLight)
+        activity.update(modelActivity)
+        root.addSubview(activity)
+        modelActivityView = activity
 
         let panelWidth = root.bounds.width
         let horizontalInset: CGFloat = 22
@@ -2661,19 +2894,10 @@ final class CodexPanelViewController: NSViewController {
         quit.bezelStyle = .rounded
         root.addSubview(quit)
 
-        // Keep the footer fixed; the quota block moves together, including its bubble anchor.
-        for child in root.subviews where child.frame.minY >= 76 {
-            child.frame.origin.y += ModelActivityView.panelSpace
-        }
-        let activity = ModelActivityView(frame: NSRect(x: 22, y: 82, width: 366, height: 108), primary: primaryTextColor, secondary: secondaryTextColor, light: panelLight)
-        activity.update(modelActivity)
-        root.addSubview(activity)
-        modelActivityView = activity
-
         if showResetCreditsDetail,
            let summary,
            (summary.resetCreditsAvailable ?? 0) > 0 {
-            addResetCreditsBubble(root, summary: summary, panelLight: panelLight, dismiss: dismissResetCredits)
+            addResetCreditsBubble(root, card: card, summary: summary, panelLight: panelLight, dismiss: dismissResetCredits)
         }
 
         self.view = root
@@ -2691,6 +2915,14 @@ final class CodexPanelViewController: NSViewController {
         modelActivityView?.update(snapshot)
     }
 
+    func updateAntigravity(_ snapshot: AntigravityQuotaSnapshot?) -> Bool {
+        guard let cardView else { return false }
+        let wantedHeight = UsageCardView.preferredHeight(for: snapshot)
+        guard abs(cardView.frame.height - wantedHeight) < 0.5 else { return false }
+        cardView.updateAntigravity(snapshot)
+        return true
+    }
+
     private func panelAppearance(for mode: CardThemeMode) -> NSAppearance? {
         switch mode {
         case .system:
@@ -2702,54 +2934,27 @@ final class CodexPanelViewController: NSViewController {
         }
     }
 
-    private func addInfoRow(
-        _ root: NSView,
-        y: CGFloat,
-        title: String,
-        value: String,
-        detail: String,
-        primaryColor: NSColor,
-        secondaryColor: NSColor,
-        detailTarget: AnyObject? = nil,
-        detailAction: Selector? = nil
-    ) {
-        root.addSubview(label(title, x: 22, y: y, width: 78, height: 16, size: 11, weight: .semibold, color: secondaryColor))
-        root.addSubview(label(value, x: 104, y: y, width: 128, height: 16, size: 11, weight: .medium, color: primaryColor))
-        if let detailTarget, let detailAction {
-            let button = NSButton(title: detail, target: detailTarget, action: detailAction)
-            button.frame = NSRect(x: 232, y: y - 2, width: 156, height: 20)
-            button.isBordered = false
-            button.alignment = .right
-            button.font = .systemFont(ofSize: 10.5, weight: .regular)
-            button.contentTintColor = .controlAccentColor
-            button.toolTip = resetCreditsHint()
-            root.addSubview(button)
-        } else {
-            root.addSubview(label(detail, x: 232, y: y, width: 156, height: 16, size: 10.5, color: secondaryColor, alignment: .right))
-        }
-    }
-
-    private func resetCreditsHint() -> String {
-        L10n.shared.effectiveCode.hasPrefix("zh") ? "查看每张重置券的到期日期和时间" : "Show each reset credit expiration date and time"
-    }
-
-    private func addResetCreditsBubble(_ root: NSView, summary: CodexUsageSummary, panelLight: Bool, dismiss: @escaping () -> Void) {
+    private func addResetCreditsBubble(_ root: NSView, card: UsageCardView, summary: CodexUsageSummary, panelLight: Bool, dismiss: @escaping () -> Void) {
         let lineCount = max(1, min(5, summary.resetCredits.count))
-        let triggerFrame = NSRect(x: 232, y: 94 + ModelActivityView.panelSpace, width: 156, height: 20)
+        let triggerFrame = card.convert(card.resetTriggerFrame, to: root)
         let bubbleWidth = ResetCreditsBubbleView.preferredWidth(for: summary)
         let bubbleHeight = 15 + CGFloat(lineCount * 17)
+        let bubbleX = max(12, min(root.bounds.width - bubbleWidth - 12, triggerFrame.maxX - bubbleWidth))
+        let fitsAbove = triggerFrame.maxY + 1 + bubbleHeight <= root.bounds.height - 6
+        let bubbleY = fitsAbove ? (triggerFrame.maxY + 1) : (triggerFrame.minY - bubbleHeight + 2)
         let bubbleFrame = NSRect(
-            x: triggerFrame.maxX - bubbleWidth,
-            y: triggerFrame.maxY + 1,
+            x: bubbleX,
+            y: bubbleY,
             width: bubbleWidth,
             height: bubbleHeight
         )
-        let triggerTextCenterX = triggerFrame.maxX - 22
+        let triggerTextCenterX = triggerFrame.maxX - 20
         let bubble = ResetCreditsBubbleView(
             frame: bubbleFrame,
             summary: summary,
             panelLight: panelLight,
-            arrowTipX: triggerTextCenterX - bubbleFrame.minX
+            arrowTipX: triggerTextCenterX - bubbleFrame.minX,
+            pointsUp: !fitsAbove
         )
         bubble.alphaValue = 0
         var overlay: ResetCreditsDismissOverlayView?
@@ -2775,83 +2980,6 @@ final class CodexPanelViewController: NSViewController {
             bubble.animator().alphaValue = 1
         }
     }
-
-    private func label(_ text: String, x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor, alignment: NSTextAlignment = .left) -> NSTextField {
-        let field = NSTextField(labelWithString: text)
-        field.frame = NSRect(x: x, y: y, width: width, height: height)
-        field.font = .systemFont(ofSize: size, weight: weight)
-        field.textColor = color
-        field.alignment = alignment
-        field.lineBreakMode = .byTruncatingMiddle
-        return field
-    }
-
-    private func statusText(_ summary: CodexUsageSummary) -> String {
-        if summary.isAPIAccount { return L10n.shared.t("apiRelay") }
-        return summary.allowed && !summary.limitReached ? L10n.shared.t("available") : L10n.shared.t("limitReached")
-    }
-
-    private func apiAmount(_ value: Double?, unit: String?) -> String {
-        guard let value else { return "—" }
-        if value < 0 { return L10n.shared.t("unlimited") }
-        let absValue = abs(value)
-        let decimals = absValue >= 100 ? 1 : (absValue >= 1 ? 2 : 4)
-        let number = String(format: "%.\(decimals)f", value)
-        switch (unit ?? "").uppercased() {
-        case "USD", "$":
-            return "$" + number
-        case "CNY", "RMB", "¥":
-            return "¥" + number
-        case "":
-            return number
-        default:
-            return number + " " + (unit ?? "")
-        }
-    }
-
-    private func compactNumber(_ value: Int64?) -> String {
-        guard let value else { return "—" }
-        let number = Double(value)
-        if value >= 1_000_000_000 { return String(format: "%.1fB", number / 1_000_000_000) }
-        if value >= 1_000_000 { return String(format: "%.1fM", number / 1_000_000) }
-        if value >= 1_000 { return String(format: "%.1fK", number / 1_000) }
-        return "\(value)"
-    }
-
-    private func quotaDetail(_ api: APIUsageSummary?) -> String {
-        let l = L10n.shared
-        guard let api else { return l.t("relayUsageUnknown") }
-        if let limit = api.quotaLimit {
-            return l.t("quotaLimit") + " " + apiAmount(limit, unit: api.unit) + " · " + l.t("used") + " " + apiAmount(api.quotaUsed, unit: api.unit)
-        }
-        if api.balance != nil { return l.t("walletBalance") }
-        return api.mode ?? l.t("relayUsageUnknown")
-    }
-
-    private func apiDetailLine(_ api: APIUsageSummary?) -> String {
-        let l = L10n.shared
-        if let error = api?.error { return l.t("relayUsageFailed") + ": " + error }
-        let todayIO = l.t("input") + " " + compactNumber(api?.todayInputTokens) + " · " + l.t("output") + " " + compactNumber(api?.todayOutputTokens)
-        let requests = api?.todayRequests.map { " · " + l.t("todayRequests") + " \($0)" } ?? ""
-        return todayIO + requests
-    }
-
-    private func remainingLine(_ remaining: Int?, unlimited: Bool = false) -> String {
-        if unlimited { return L10n.shared.t("unlimited") }
-        return remaining.map { "\($0)%" } ?? "?"
-    }
-
-    private func resetLine(after seconds: Int?, at timestamp: TimeInterval?) -> String {
-        let l = L10n.shared
-        guard let seconds else { return l.t("reset") + " " + l.t("unknown") }
-        if let point = resetPoint(timestamp) {
-            return point + " · " + duration(seconds)
-        }
-        return duration(seconds)
-    }
-
-    private func duration(_ seconds: Int) -> String { L10n.shared.duration(seconds) }
-    private func resetPoint(_ timestamp: TimeInterval?) -> String? { L10n.shared.resetPoint(timestamp) }
 }
 
 @preconcurrency @MainActor
@@ -2923,8 +3051,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private let animationSettingsPopover = NSPopover()
-    private let menu = NSMenu()
     private let fetcher = CodexUsageFetcher()
+    private let antigravityFetcher = AntigravityUsageFetcher()
     private var timer: Timer?
     private var taskLightTimer: Timer?
     private var modelActivity = ModelActivitySnapshot()
@@ -2933,6 +3061,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
     private var activityMonitor: ModelActivityMonitor?
     private var outsideClickMonitor: Any?
     private var lastSummary: CodexUsageSummary?
+    private var lastAntigravity: AntigravityQuotaSnapshot?
+    private var antigravityRefreshInFlight = false
     private var lastError: String?
     private var taskLightState: TaskLightState = .idle
     private var trainStyleIndex = AppDelegate.storedTrainStyleIndex()
@@ -2955,7 +3085,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         animationSettingsPopover.behavior = .transient
         animationSettingsPopover.delegate = self
         updatePopoverContent()
-        let monitor = ModelActivityMonitor(home: Self.defaultCodexHome()) { [weak self] snapshot in
+        antigravityFetcher.fetch(cachedOnly: true) { [weak self] cached in
+            guard let cached else { return }
+            DispatchQueue.main.async {
+                guard let self, self.lastAntigravity == nil else { return }
+                self.lastAntigravity = cached
+                self.refreshStatusItemTitle()
+                if self.popover.isShown {
+                    self.updatePopoverContent()
+                }
+            }
+        }
+        let monitor = ModelActivityMonitor(
+            home: Self.defaultCodexHome(),
+            antigravityHome: Self.defaultAntigravityHome()
+        ) { [weak self] snapshot in
             self?.updateModelActivity(snapshot)
         }
         activityMonitor = monitor
@@ -2980,11 +3124,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
     }
 
     @objc private func refresh(_ sender: Any?) {
-        if let lastSummary {
-            updateStatusButton(summary: lastSummary)
-        } else {
-            updateStatusButton(title: "5h … / 7d …")
-        }
+        refreshData(forceAntigravity: false)
+    }
+
+    private func refreshData(forceAntigravity: Bool) {
+        refreshStatusItemTitle()
+        refreshAntigravity(force: forceAntigravity)
         fetcher.fetch { [weak self] result in
             guard let delegate = self else { return }
             DispatchQueue.main.async { [delegate] in
@@ -2995,11 +3140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
                     delegate.updateStatusButton(summary: summary)
                 case .failure(let error):
                     delegate.lastError = error.description
-                    if let summary = delegate.lastSummary {
-                        delegate.updateStatusButton(summary: summary)
-                    } else {
-                        delegate.updateStatusButton(title: "5h ? / 7d ?")
-                    }
+                    delegate.refreshStatusItemTitle()
                 }
                 if delegate.popover.isShown == true {
                     if delegate.animationSettingsPopover.isShown {
@@ -3009,6 +3150,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
                     }
                 }
             }
+        }
+    }
+
+    private func refreshAntigravity(force: Bool) {
+        if antigravityRefreshInFlight && !force { return }
+        antigravityRefreshInFlight = true
+        antigravityFetcher.fetch(cachedOnly: false, force: force) { [weak self] snapshot in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.antigravityRefreshInFlight = false
+                guard snapshot != self.lastAntigravity else { return }
+                if let snapshot {
+                    self.lastAntigravity = snapshot
+                    self.refreshStatusItemTitle()
+                    if self.popover.isShown {
+                        if self.animationSettingsPopover.isShown {
+                            self.animationSettingsNeedsPanelRefresh = true
+                        } else if let panel = self.popover.contentViewController as? CodexPanelViewController,
+                                  panel.updateAntigravity(snapshot) {
+                            return
+                        } else {
+                            self.updatePopoverContent()
+                        }
+                    }
+                } else if self.lastAntigravity != nil {
+                    self.antigravityFetcher.fetch(cachedOnly: true) { [weak self] cached in
+                        DispatchQueue.main.async {
+                            guard let self, cached == nil, self.lastAntigravity != nil else { return }
+                            self.lastAntigravity = nil
+                            self.refreshStatusItemTitle()
+                            if self.popover.isShown {
+                                self.updatePopoverContent()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func refreshStatusItemTitle() {
+        if let summary = lastSummary {
+            updateStatusButton(summary: summary)
+        } else {
+            updateStatusButton(title: lastError == nil ? "5h … / 7d …" : "5h ? / 7d ?")
         }
     }
 
@@ -3093,9 +3279,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
             animationSettingsAction: { [weak self] card, point in
                 self?.showAnimationSettings(from: card, at: point)
             },
-            modelActivity: modelActivity
+            modelActivity: modelActivity,
+            antigravity: lastAntigravity
         )
-        popover.contentSize = NSSize(width: 410, height: 404 + ModelActivityView.panelSpace)
+        popover.contentSize = NSSize(width: 410, height: CodexPanelViewController.preferredHeight(for: lastAntigravity))
     }
 
     private func showAnimationSettings(from card: UsageCardView, at point: NSPoint) {
@@ -3152,7 +3339,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         UserDefaults.standard.set(trainSegmentMask, forKey: Self.trainSegmentMaskKey)
         refreshVisibleTrainPresentation()
         configureAnimationSettingsPopover()
-        rebuildMenu()
     }
 
     private func setAnimationStyle(_ index: Int) {
@@ -3161,7 +3347,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         UserDefaults.standard.set(trainStyleIndex, forKey: Self.trainStyleIndexKey)
         refreshVisibleTrainPresentation()
         configureAnimationSettingsPopover()
-        rebuildMenu()
     }
 
     private func toggleAnimationSegment(_ index: Int) {
@@ -3180,7 +3365,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         UserDefaults.standard.set(lastNonzeroTrainSegmentMask, forKey: Self.lastTrainSegmentMaskKey)
         refreshVisibleTrainPresentation()
         configureAnimationSettingsPopover()
-        rebuildMenu()
     }
 
     private func refreshVisibleTrainPresentation() {
@@ -3208,7 +3392,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         cardThemeMode = cardThemeMode.next(systemUsesDark: systemUsesDarkAppearance())
         cardThemeMode.save()
         updatePopoverContent()
-        rebuildMenu()
     }
 
     private func systemUsesDarkAppearance() -> Bool {
@@ -3218,7 +3401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
     @objc private func refreshFromPopover(_ sender: Any?) {
         closeAnimationSettingsPopover()
         closeResetCreditsPopover()
-        refresh(nil)
+        refreshData(forceAntigravity: true)
     }
 
     @objc private func openUsagePageFromPopover(_ sender: Any?) {
@@ -3241,14 +3424,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         guard let popup = sender as? NSPopUpButton,
               let code = popup.selectedItem?.representedObject as? String else { return }
         L10n.shared.setSelectedCode(code)
-        if let summary = lastSummary {
-            updateStatusButton(summary: summary)
-        } else {
-            updateStatusButton(title: "5h … / 7d …")
-        }
+        refreshStatusItemTitle()
         updatePopoverContent()
     }
-
 
     private func updateStatusButton(title: String) {
         guard let button = statusItem.button else { return }
@@ -3264,8 +3442,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         displayedTPSReadout = menuTPSReadout
     }
 
-    fileprivate func readmeSampleStatusButton(for summary: CodexUsageSummary, activity: ModelActivitySnapshot) -> NSStatusBarButton? {
+    fileprivate func readmeSampleStatusButton(
+        for summary: CodexUsageSummary,
+        activity: ModelActivitySnapshot,
+        antigravity: AntigravityQuotaSnapshot? = nil
+    ) -> NSStatusBarButton? {
         lastSummary = summary
+        lastAntigravity = antigravity
         lastError = nil
         updateModelActivity(activity)
         taskLightState = TaskLightState(hasUnread: activity.hasUnread, hasRunning: activity.hasRunning)
@@ -3283,7 +3466,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         let attrs: [NSAttributedString.Key: Any] = [.font: bodyFont, .foregroundColor: NSColor.labelColor]
 
         appendSymbol("week", to: result)
-        result.append(NSAttributedString(string: " \(weeklyStatusValue(from: title))", attributes: attrs))
+        let codexWeekly = weeklyStatusValue(from: title)
+        let quotaText: String
+        if let agWeekly = lastAntigravity?.bottleneckWeeklyText {
+            if lastSummary == nil && codexWeekly == "?" {
+                quotaText = agWeekly
+            } else {
+                quotaText = "\(codexWeekly) · \(agWeekly)"
+            }
+        } else {
+            quotaText = codexWeekly
+        }
+        result.append(NSAttributedString(string: " \(quotaText)", attributes: attrs))
         appendTaskLight(to: result)
         appendModelTPS(to: result)
         return result
@@ -3295,7 +3489,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         let attrs: [NSAttributedString.Key: Any] = [.font: bodyFont, .foregroundColor: NSColor.labelColor]
         let api = summary.apiUsage
         appendSymbol("money", to: result)
-        result.append(NSAttributedString(string: " \(apiAmount(api?.displayRemaining, unit: api?.unit)) / T \(compactNumber(api?.todayTokens ?? api?.totalTokens))", attributes: attrs))
+        var base = " \(apiAmount(api?.displayRemaining, unit: api?.unit)) / T \(compactNumber(api?.todayTokens ?? api?.totalTokens))"
+        if let agWeekly = lastAntigravity?.bottleneckWeeklyText {
+            base += " · \(agWeekly)"
+        }
+        result.append(NSAttributedString(string: base, attributes: attrs))
         appendTaskLight(to: result)
         appendModelTPS(to: result)
         return result
@@ -3348,6 +3546,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
     }
 
+    fileprivate static func defaultAntigravityHome() -> URL? {
+        let environment = ProcessInfo.processInfo.environment
+        if let value = environment["ANTIGRAVITY_HOME"] {
+            if value.isEmpty { return nil }
+            return URL(fileURLWithPath: (value as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        if let codexOverride = environment["CODEX_HOME"], !codexOverride.isEmpty {
+            return nil
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity", isDirectory: true)
+    }
+
     fileprivate func readTaskLightState() -> TaskLightState {
         if let manual = readManualTaskLightState(requireOverride: true) {
             return manual
@@ -3379,7 +3589,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
 
     fileprivate func loadActivityOnce() {
         guard readManualTaskLightState(requireOverride: true) == nil else { return }
-        modelActivity = ModelActivityMonitor(home: Self.defaultCodexHome(), onUpdate: { _ in }).collectOnce()
+        modelActivity = ModelActivityMonitor(
+            home: Self.defaultCodexHome(),
+            antigravityHome: Self.defaultAntigravityHome(),
+            onUpdate: { _ in }
+        ).collectOnce()
     }
 
     fileprivate func updateModelActivity(_ snapshot: ModelActivitySnapshot) {
@@ -3553,94 +3767,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
             }
         }
         return nil
-    }
-
-    private func rebuildMenu() {
-        menu.removeAllItems()
-        if let summary = lastSummary {
-            let card = NSMenuItem()
-            let l = L10n.shared
-            card.view = UsageCardView(
-                summary: summary,
-                errorText: lastError == nil ? nil : l.t("readFailed"),
-                trainStyleIndex: trainStyleIndex,
-                trainStartTime: trainStartTime,
-                themeMode: cardThemeMode,
-                trainSegmentMask: trainSegmentMask,
-                onTrainClick: { [weak self] in
-                    self?.cycleTrainStyle()
-                },
-                onAnimationSettingsRequest: { [weak self] card, point in
-                    self?.showAnimationSettings(from: card, at: point)
-                }
-            )
-            menu.addItem(card)
-            menu.addItem(.separator())
-            menu.addItem(disabled(l.t("account") + ": \(summary.email)"))
-            menu.addItem(disabled(l.t("plan") + ": \(summary.plan)"))
-            menu.addItem(disabled(l.t("status") + ": " + (summary.allowed && !summary.limitReached ? l.t("available") : l.t("limitReached"))))
-            menu.addItem(.separator())
-            menu.addItem(disabled(l.t("fiveHours") + ": \(windowLine(remaining: summary.primaryRemaining, resetAfter: summary.primaryResetAfterSeconds, resetAt: summary.primaryResetAt, unlimited: summary.primaryUnlimited))"))
-            if summary.secondaryUsed != nil {
-                menu.addItem(disabled(l.t("weeklyQuota") + ": \(windowLine(remaining: summary.secondaryRemaining, resetAfter: summary.secondaryResetAfterSeconds, resetAt: summary.secondaryResetAt))"))
-            }
-            if summary.sparkPrimaryUnlimited || summary.sparkPrimaryRemaining != nil || summary.sparkSecondaryRemaining != nil {
-                let sp = summary.sparkPrimaryUnlimited ? l.t("unlimited") : summary.sparkPrimaryRemaining.map { "\($0)%" } ?? l.t("unknown")
-                let ss = summary.sparkSecondaryRemaining.map { "\($0)%" } ?? l.t("unknown")
-                menu.addItem(disabled("Spark: " + l.t("remaining") + " 5h \(sp) / " + l.t("weeklyQuota") + " \(ss)"))
-            }
-            let credits = summary.creditsUnlimited ? l.t("unlimited") : (summary.creditsBalance ?? l.t("unknown"))
-            menu.addItem(disabled(l.t("credits") + ": \(credits)"))
-            if let count = summary.resetCreditsAvailable {
-                let item = NSMenuItem(title: l.t("resetCredits") + ": \(count)", action: count > 0 ? #selector(showResetCreditsFromPopover(_:)) : nil, keyEquivalent: "")
-                item.target = self
-                menu.addItem(item)
-            }
-            menu.addItem(disabled(l.t("updated") + ": \(timeString(summary.fetchedAt))"))
-        } else {
-            menu.addItem(disabled(L10n.shared.t("loading")))
-        }
-        if let lastError = lastError {
-            menu.addItem(.separator())
-            menu.addItem(disabled(L10n.shared.t("error") + ": \(lastError)"))
-        }
-        menu.addItem(.separator())
-        let refreshItem = NSMenuItem(title: L10n.shared.t("refreshNow"), action: #selector(refresh(_:)), keyEquivalent: "r")
-        refreshItem.target = self
-        menu.addItem(refreshItem)
-        let openItem = NSMenuItem(title: L10n.shared.t("openUsagePage"), action: #selector(openUsagePage), keyEquivalent: "")
-        openItem.target = self
-        menu.addItem(openItem)
-        menu.addItem(.separator())
-        let quitItem = NSMenuItem(title: L10n.shared.t("quit"), action: #selector(quit), keyEquivalent: "q")
-        quitItem.target = self
-        menu.addItem(quitItem)
-    }
-
-    private func disabled(_ title: String) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        item.isEnabled = false
-        return item
-    }
-
-    private func windowLine(remaining: Int?, resetAfter: Int?, resetAt: TimeInterval?, unlimited: Bool = false) -> String {
-        let l = L10n.shared
-        if unlimited { return l.t("unlimited") }
-        let remainText = remaining.map { "\($0)%" } ?? l.t("unknown")
-        let resetText = resetAfter.map { " · " + l.t("reset") + " \(resetPoint(resetAt).map { "\($0) · " } ?? "")\(duration($0))" } ?? ""
-        return "\(remainText)\(resetText)"
-    }
-
-    private func duration(_ seconds: Int) -> String {
-        L10n.shared.duration(seconds)
-    }
-
-    private func resetPoint(_ timestamp: TimeInterval?) -> String? {
-        L10n.shared.resetPoint(timestamp)
-    }
-
-    private func timeString(_ date: Date) -> String {
-        L10n.shared.timeString(date)
     }
 
     @objc private func openUsagePage() {
@@ -3845,7 +3971,7 @@ private func renderReadmeSample(popoverURL: URL, statusBarURL: URL?) throws {
         modelActivity: sampleActivity
     )
     let panel = controller.view
-    panel.frame = NSRect(x: 0, y: 0, width: 410, height: 404 + ModelActivityView.panelSpace)
+    panel.frame = NSRect(x: 0, y: 0, width: 410, height: CodexPanelViewController.preferredHeight(for: nil))
     try writeReadmeSamplePNG(view: panel, to: popoverURL)
 
     if let statusBarURL {
@@ -3887,6 +4013,87 @@ if let renderIndex = CommandLine.arguments.firstIndex(of: "--render-readme-sampl
     }
 }
 
+if let liveIndex = CommandLine.arguments.firstIndex(of: "--render-live-popover") {
+    let outIndex = CommandLine.arguments.index(after: liveIndex)
+    guard outIndex < CommandLine.arguments.endIndex else {
+        fputs("Usage: CodexBalance --render-live-popover <popover.png> [status-bar.png]\n", stderr)
+        exit(2)
+    }
+    let statusIndex = CommandLine.arguments.index(after: outIndex)
+    let statusURL = statusIndex < CommandLine.arguments.endIndex
+        ? URL(fileURLWithPath: CommandLine.arguments[statusIndex])
+        : nil
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.prohibited)
+    warmReadmeSampleGlyphs()
+    let codexResult = CodexUsageFetcher().fetchSync()
+    let summary: CodexUsageSummary?
+    let errorText: String?
+    switch codexResult {
+    case .success(let s):
+        summary = s
+        errorText = nil
+    case .failure(let e):
+        summary = nil
+        errorText = e.description
+    }
+    let agSnapshot = AntigravityUsageFetcher().runSync(cachedOnly: false, force: false)
+    let activity = ModelActivityMonitor(
+        home: AppDelegate.defaultCodexHome(),
+        antigravityHome: AppDelegate.defaultAntigravityHome(),
+        onUpdate: { _ in }
+    ).collectOnce()
+    let target = ReadmeSampleActionTarget()
+    let action = #selector(ReadmeSampleActionTarget.ignore(_:))
+    let themeMode = CardThemeMode.stored
+    let controller = CodexPanelViewController(
+        summary: summary,
+        errorText: errorText,
+        target: target,
+        refreshAction: action,
+        openAction: action,
+        quitAction: action,
+        languageAction: action,
+        themeAction: action,
+        resetCreditsAction: action,
+        trainStyleIndex: 0,
+        trainStartTime: 0,
+        themeMode: themeMode,
+        trainSegmentMask: 0,
+        showResetCreditsDetail: false,
+        dismissResetCredits: {},
+        trainClickAction: {},
+        animationSettingsAction: { _, _ in },
+        modelActivity: activity,
+        antigravity: agSnapshot
+    )
+    let panel = controller.view
+    panel.frame = NSRect(x: 0, y: 0, width: 410, height: CodexPanelViewController.preferredHeight(for: agSnapshot))
+    do {
+        try writeReadmeSamplePNG(view: panel, to: URL(fileURLWithPath: CommandLine.arguments[outIndex]))
+        if let statusURL, let summary {
+            let delegate = AppDelegate()
+            defer { delegate.removeReadmeSampleStatusItem() }
+            if let sampleButton = delegate.readmeSampleStatusButton(for: summary, activity: activity, antigravity: agSnapshot) {
+                let statusTitle = sampleButton.attributedTitle
+                let statusWidth = ceil(statusTitle.size().width) + 14
+                let button = NSButton(frame: NSRect(x: 0, y: 0, width: statusWidth, height: 24))
+                button.isBordered = false
+                button.imagePosition = .noImage
+                button.appearance = NSAppearance(named: .darkAqua)
+                button.wantsLayer = true
+                button.layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 1.0).cgColor
+                button.attributedTitle = statusTitle
+                try writeReadmeSamplePNG(view: button, to: statusURL)
+            }
+        }
+        exit(0)
+    } catch {
+        fputs("Live popover rendering failed: \(error.localizedDescription)\n", stderr)
+        exit(1)
+    }
+}
+
 if CommandLine.arguments.contains("--once") {
     let fetcher = CodexUsageFetcher()
     switch fetcher.fetchSync() {
@@ -3901,7 +4108,8 @@ if CommandLine.arguments.contains("--once") {
 
 if CommandLine.arguments.contains("--model-activity-once") {
     let home = AppDelegate.defaultCodexHome()
-    let snapshot = ModelActivityMonitor(home: home, onUpdate: { _ in }).collectOnce()
+    let agHome = AppDelegate.defaultAntigravityHome()
+    let snapshot = ModelActivityMonitor(home: home, antigravityHome: agHome, onUpdate: { _ in }).collectOnce()
     printJSON(["status": snapshot.availability.rawValue, "averaging_window_seconds": ModelActivityMonitor.sampleSeconds,
         "method": "duration_weighted_response_average",
         "overall_tps": snapshot.overallTPS.map { $0 as Any } ?? NSNull(), "models": snapshot.rows.map { row -> [String: Any] in

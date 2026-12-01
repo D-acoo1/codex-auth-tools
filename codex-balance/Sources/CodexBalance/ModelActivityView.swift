@@ -18,9 +18,6 @@ final class ModelActivityView: NSView {
     init(frame: NSRect, primary: NSColor, secondary: NSColor, light: Bool) {
         self.primary = primary; self.secondary = secondary; self.light = light
         super.init(frame: frame)
-        let separator = NSBox(frame: NSRect(x: 0, y: 107, width: bounds.width, height: 1))
-        separator.boxType = .separator
-        addSubview(separator)
         addSubview(field(chinese ? "本机模型 TPS" : "Local model TPS", frame: NSRect(x: 0, y: 89, width: 170, height: 16), weight: .semibold))
         let hint = field(chinese ? "近1分钟平均" : "1-minute average", frame: NSRect(x: 180, y: 89, width: bounds.width - 180, height: 16), color: secondary, alignment: .right)
         addSubview(hint)
@@ -61,7 +58,7 @@ final class ModelActivityView: NSView {
         scroll.isHidden = snapshot.rows.isEmpty
         switch snapshot.availability {
         case .starting: empty.stringValue = chinese ? "正在读取本机活动…" : "Reading local activity…"
-        case .unavailable: empty.stringValue = chinese ? "暂时无法读取 Codex 活动" : "Codex activity is unavailable"
+        case .unavailable: empty.stringValue = chinese ? "暂时无法读取本机活动" : "Local activity is unavailable"
         case .ready: empty.stringValue = chinese ? "当前没有活动模型" : "No active models"
         }
     }

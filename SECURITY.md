@@ -4,7 +4,7 @@ Codex Auth Tools is security-sensitive by design: it reads and replaces local Co
 
 This is an independent community project, not an official OpenAI product.
 
-Last reviewed: **2026-08-11**.
+Last reviewed: **2026-12-01**.
 
 ## Supported versions
 
@@ -40,10 +40,14 @@ Treat all of the following as private local state:
 | macOS Keychain items named `codex-ac:*` | API or relay keys managed by `ca` |
 | `~/Library/Application Support/CodexBalance/last-status.json` | Cached account identifiers, quota, and error state |
 | `~/Library/Logs/CodexAuth/**` and `~/Library/Logs/CodexBalance/**` | Operational status and errors that may still identify an account or endpoint |
-| `$CODEX_HOME/state_5.sqlite`, optional `$CODEX_HOME/logs_2.sqlite`, `.codex-global-state.json`, and rollout files | Local task metadata and potentially sensitive conversation/tool content. The activity monitor reads metadata only and does not persist or transmit it. |
+| `$CODEX_HOME/state_5.sqlite`, optional `$CODEX_HOME/logs_2.sqlite`, `.codex-global-state.json`, Codex rollout files, and `~/.gemini/antigravity` session/annotation metadata | Local task metadata and potentially sensitive conversation/tool content. The activity monitor reads metadata only and does not persist or transmit it. |
 | `Authorization`, `x-api-key`, access/refresh/ID tokens, cookies | Reusable credentials or authenticated request material |
 
 Never include those values in sample data, fixtures, screenshots, release archives, crash reports, issues, or pull requests.
+
+Antigravity switcher (`ca ag`): on macOS it manages the generic-password slot with service `gemini` and account `antigravity`, plus its own `com.codexlocaltools.codex-auth.antigravity` service for inactive aliases. Switching changes only service/account attributes and appends an alias marker to the existing comment; it never modifies Keychain ACLs, exports tokens to disk, reads browser cookies, or writes to Antigravity's chats or projects. Pending enrollment metadata and a per-user operation lock live under `$CODEX_AC_HOME/antigravity/` (default `~/.codex-ac/antigravity/`). Uninstalling the CLI does not delete saved Keychain items. Google sign-in is handled by the official desktop app or `agy acp --login`.
+
+Antigravity quota overview (`ca ag ll`, and active-only `codex-ac ag ll --active-only --json` read by Codex Balance): reads saved Keychain items via `/usr/bin/security` without modifying Keychain entries, refreshes expired access tokens in memory via `https://oauth2.googleapis.com/token` (using the OAuth client embedded in the installed `agy` binary), and queries `https://daily-cloudcode-pa.googleapis.com/v1internal` / `https://cloudcode-pa.googleapis.com/v1internal` (`https://www.googleapis.com/oauth2/v1/userinfo` only if an older credential lacks an email claim). Per-alias snapshots in `~/.codex-ac/antigravity/usage/` (mode `0600`) store only email, plan, Credits, quota percentages, and timestamps—never OAuth tokens. `ca ag ll --cached` reads local snapshots only without Keychain secret reads or network traffic.
 
 ## Data flow and network destinations
 
@@ -98,9 +102,9 @@ The following behaviors are intentional and must remain visible in code and docu
 | Shared desktop data (opt-in) | `ca local-data share` enables local project/pin/chat-membership synchronization during ChatGPT-account switches through `ca`. It updates only selected local workspace settings in a transaction in `.codex-global-state.sqlite` (or atomically replaces the older JSON store). Private local rollback checkpoints can contain paths, sidebar metadata, or the older settings JSON. Cloud/OAuth state and filesystem permissions are not transferred. An open default-home macOS desktop app is quit and reopened around the write. No conversation database, app bundle, signature, network destination or background agent is changed. |
 | Scheduled keepalive | `com.codexlocaltools.codex-auth-keepalive` runs at load and every 86,400 seconds. It skips API profiles and accounts not close to expiry. |
 | Balance app startup | `com.codexlocaltools.codex-balance` starts the menu bar app in the user's Aqua session. |
-| External executables | The CLI wrapper and runtime can resolve `python3`, `codex`, `codex-auth`, `node`, `curl`, `osascript`, and `open` from `PATH`. Fixed runtime/release tools include `/bin/zsh`, `/bin/sh`, `/usr/bin/security`, `/usr/bin/codesign`, `/usr/bin/shasum`, and `/usr/bin/strip`. Source installation and release packaging additionally use standard commands from the current macOS developer environment, including Git, Swift, archive, launchd, property-list, and file utilities. Their identity and search path are part of the trust boundary. |
+| External executables | The CLI wrapper and runtime can resolve `python3`, `codex`, `codex-auth`, `agy`, `node`, `curl`, `osascript`, and `open` from `PATH`. Fixed runtime/release tools include `/bin/zsh`, `/bin/sh`, `/usr/bin/security`, `/usr/bin/codesign`, `/usr/bin/shasum`, and `/usr/bin/strip`. Source installation and release packaging additionally use standard commands from the current macOS developer environment, including Git, Swift, archive, launchd, property-list, and file utilities. Their identity and search path are part of the trust boundary. |
 | Uninstall | Codex Auth uninstall removes its installed executable, support code, and LaunchAgent but preserves `~/.codex-ac`; Codex Balance uninstall unloads its LaunchAgent and preserves the installed app/data. |
-| Activity inspection | Codex Balance shares one utility-priority, in-process system SQLite read-only collector between model activity and task lights. It discovers at most 250 non-archived threads, matches running Codex processes to their open rollout file paths using in-process macOS process/file-descriptor metadata, attaches to a bounded tail (including silent live writers), then reads appends through native file notifications. For live generation, a bounded indexed read of the optional local debug database tests native stream-event metadata and returns only a timestamp and a match flag, never raw log text. No logging is enabled. Metadata-only rollout decoding skips conversation/tool fields, oversized bodies are discarded (only a bounded header can close an already pending tool call), and activity is neither persisted nor sent. No telemetry helper, hook, socket subscription, or model request is started. |
+| Activity inspection | Codex Balance shares one utility-priority, in-process system SQLite read-only collector between model activity and task lights. It discovers at most 250 non-archived Codex threads plus recent local Antigravity conversations under `~/.gemini/antigravity`, matches running local processes to their open session log paths using in-process macOS process/file-descriptor metadata, attaches to a bounded tail (including silent live writers), then reads appends through native file notifications. For live Codex generation, a bounded indexed read of the optional local debug database tests native stream-event metadata and returns only a timestamp and a match flag, never raw log text. No logging is enabled. Metadata-only session decoding skips conversation/tool fields, oversized bodies are discarded (only a bounded header can close an already pending tool call), and activity is neither persisted nor sent. No telemetry helper, hook, socket subscription, or model request is started. |
 
 Do not broaden deletion patterns, persistence, helper execution, writable paths, or network destinations without a specific requirement and tests.
 
@@ -173,13 +177,14 @@ Never send auth snapshots, credentials, cookies, private relay URLs, private acc
 Codex Auth Tools 的正常职责就涉及本机 Codex 凭据、账号切换、认证请求、LaunchAgent 和 key helper 命令，因此应按敏感工具审查。核心边界如下：
 
 - `~/.codex/auth.json`、`~/.codex/accounts`、`~/.codex-ac`、Keychain 中的 `codex-ac:*`、`config.toml`、`last-status.json` 和相关日志都属于私密本机数据；
+- `ca ag` 切号只更改 macOS 钥匙串条目属性，不破坏原有 ACL、不把 Google OAuth 令牌导出落盘；额度查询通过 `/usr/bin/security` 只读各已保存条目并在内存刷新令牌后请求 Google Cloud Code 配额接口，本地仅缓存邮箱、套餐、额度、Credits 和采集时间（`0600`）。`ca ag ll --cached` 不读钥匙串密文也不联网；
 - Codex Balance 只使用当前账号 token；普通 `ca ll` / `ca refresh` 还可能使用各个已保存 ChatGPT 账号的 token 刷新过期额度，`ca ll --cached` 不执行这次网络刷新；
 - 当前 `backend-api/wham` 用量地址没有稳定公开 API 合约，属于可能变化的实现细节；API 中转模式只应请求用户明确配置的用量地址；
 - CLI 代理依次读取 `CODEX_AC_USAGE_PROXY`、`HTTPS_PROXY`、`https_proxy`，Python 网络层还可能读取系统代理；
 - 中转 `key_helper` 会通过 `/bin/sh -c` 以当前用户身份执行，所以不可信配置等同于不可信本机命令；
 - Release App 当前是 ad-hoc 签名、未 notarize；安装脚本会重新计算完整文件清单，拒绝额外文件和符号链接，安装 Balance 时还会校验源 App 和暂存副本签名，再替换旧版本并移除 quarantine。签名只能检查完整性，不能证明开发者身份；
 - 当前运行时不处理 LLM Prompt，因此 Prompt Injection 不是直接入口；未来 AI 维护流程必须把 Issue、PR、代码、日志视为不可信输入；
-- Swift 没有第三方 Package，Python 使用标准库，JavaScript 使用 Node 内置模块，但 `python3`、`codex`、`codex-auth`、`node`、`curl`、`osascript`、`open` 等外部程序、固定 macOS 工具、预编译 Release 和未来依赖仍需供应链审查；
+- Swift 没有第三方 Package，Python 使用标准库，JavaScript 使用 Node 内置模块，但 `python3`、`codex`、`codex-auth`、`agy`、`node`、`curl`、`osascript`、`open` 等外部程序、固定 macOS 工具、预编译 Release 和未来依赖仍需供应链审查；
 - 第三方 PR 如果修改凭据、命令、网络、文件路径、LaunchAgent、安装或发布逻辑，必须人工审查并完成独立安全验证。
 
 不要在公开 Issue、PR 或日志里放真实 token、cookie、auth snapshot、API key、私人中转 URL 或账号标识。敏感问题请通过 GitHub 的 [Report a vulnerability](https://github.com/D-acoo1/codex-auth-tools/security/advisories/new) 私密提交；凭据已经泄露时，应先撤销或轮换，单纯删除消息或 commit 不足以恢复安全。

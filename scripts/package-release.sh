@@ -129,6 +129,8 @@ PLIST
 
 cd "$ROOT"
 copy_tracked_tree "codex-balance/Assets/train-themes" "$PACKAGE_ROOT/train-themes"
+install -m 700 codex-auth/lib/antigravity_usage.py "$PACKAGE_ROOT/lib/codex-ac/antigravity_usage.py"
+install -m 700 codex-auth/lib/antigravity_accounts.py "$PACKAGE_ROOT/lib/codex-ac/antigravity_accounts.py"
 install -m 700 codex-auth/lib/codex-ac.py "$PACKAGE_ROOT/lib/codex-ac/codex-ac.py"
 install -m 700 codex-auth/lib/list.mjs "$PACKAGE_ROOT/lib/codex-ac/list.mjs"
 install -m 700 codex-auth/bin/codex-ac "$PACKAGE_ROOT/bin/codex-ac"
@@ -149,7 +151,7 @@ Source commit: $SOURCE_COMMIT
 
 Included:
 - CodexBalance.app: macOS menu bar quota widget.
-- ca / codex-ac: local Codex account manager.
+- ca / codex-ac: local Codex and Antigravity account manager and quota CLI.
 - train-themes: animation assets used by CodexBalance.
 - install.sh: installs both tools without requiring Xcode or Swift.
 
@@ -172,10 +174,12 @@ Default install locations:
 After install:
   ca --help
   ca ll
+  ca ag --help
+  ca ag ll --cached
 
 Notes:
 - This package does not contain any account, token, cookie, or local auth snapshot.
-- CodexBalance reads the active local Codex auth from ~/.codex/auth.json.
+- CodexBalance reads only the active local Codex login (~/.codex/auth.json) and, when present, the active Antigravity login via codex-ac.
 - Saved ChatGPT accounts are checked every 24 hours and renewed only near expiry.
 - install.sh verifies the exact internal SHA256SUMS file set, rejects symbolic links, and verifies the app signature before changing an existing installation.
 - The app is ad-hoc signed for integrity checking only. It is not notarized and the signature does not identify a developer.
@@ -273,6 +277,8 @@ install_auth() {
   local bin_dir="$PREFIX/bin"
   local python_bin codex_bin node_bin path_value tmp_plist
   mkdir -p "$lib_dir" "$bin_dir"
+  install -m 700 "$ROOT/lib/codex-ac/antigravity_usage.py" "$lib_dir/antigravity_usage.py"
+  install -m 700 "$ROOT/lib/codex-ac/antigravity_accounts.py" "$lib_dir/antigravity_accounts.py"
   install -m 700 "$ROOT/lib/codex-ac/codex-ac.py" "$lib_dir/codex-ac.py"
   install -m 700 "$ROOT/lib/codex-ac/list.mjs" "$lib_dir/list.mjs"
   install -m 700 "$ROOT/bin/codex-ac" "$bin_dir/codex-ac"

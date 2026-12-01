@@ -40,11 +40,11 @@ These `backend-api/wham` URLs are current implementation details without a stabl
 
 ## UI rules
 
-- For ChatGPT accounts, the menu bar shows the weekly quota icon/value, task lights, and TPS. The 5-hour timer, value, and quota separator are intentionally hidden; the popover and CLI retain 5-hour information.
+- For ChatGPT accounts, the menu bar shows the weekly quota icon/value (plus the active Antigravity bottleneck weekly percentage when an Antigravity account is active on the Mac), task lights, and TPS. The 5-hour timer, value, and quota separator are intentionally hidden; the popover and CLI retain 5-hour information.
 - Quota windows are classified by `limit_window_seconds`, so a weekly-only response remains weekly and a future 5-hour window is restored automatically in the popover without changing the compact menu bar. A missing 5-hour limit is shown as unlimited there, never copied from the weekly percentage.
-- For ChatGPT accounts, the popover shows account alias/email, plan, status, 5-hour quota, weekly quota, Credits, Spark remaining quota, reset countdown, and reset time.
-- Clicking the reset-credit count opens a centered bubble with up to five rows. Each row shows only the expiration in the Mac's current time zone as `M.d HH:mm`; clicking elsewhere dismisses the bubble.
-- For API or relay accounts, the popover shows remaining balance or quota, today's cost, total cost, today's tokens, total tokens, and provider/base URL.
+- The top quota card displays only the active account for each configured provider: Codex (`5h`, `7d`, `Credits`, reset countdown/time, and clickable reset-credit count) and, when present on the Mac, the active Antigravity account (`5h`, `7d`, and `Credits` across its model pools). Saved inactive accounts are intentionally omitted from the widget and listed via `ca ll` / `ca ag ll`. Clicking **Refresh** refreshes both active accounts.
+- Clicking the reset-credit count inside the top card opens a centered bubble with up to five rows. Each row shows only the expiration in the Mac's current time zone as `M.d HH:mm`; clicking elsewhere dismisses the bubble.
+- For API or relay accounts, the top card shows remaining balance or quota, today's cost, total cost, today's tokens, total tokens, and provider/base URL.
 - Refresh and usage-page buttons do not close the popover.
 - Clicking outside the popover closes it.
 - Quota/service-side token consumption totals are shown only for API relay accounts when the relay usage endpoint provides them; the local activity section is separate response metadata, not billing totals.
@@ -58,23 +58,23 @@ These `backend-api/wham` URLs are current implementation details without a stabl
 
 ## Task traffic lights
 
-The three-lamp indicator appended to the menu-bar title is an attention model for local Codex tasks. It is independent of quota state:
+The three-lamp indicator appended to the menu-bar title is an attention model for local Codex and Antigravity tasks. It is independent of quota state:
 
 | State | Automatic rule |
 | --- | --- |
-| Red / unread | A user-visible, non-archived thread is present in Codex's unread set and its database `updated_at` is no more than 24 hours old. Subagent threads and rows with agent metadata are excluded from this unread signal. |
-| Yellow / running | A non-archived thread has a rollout file modified within the last 75 seconds, and its observed lifecycle still describes an open turn rather than completion, interruption, failure, or an assistant/agent final answer. |
+| Red / unread | A user-visible, non-archived thread updated within the last 24 hours is still unread in Codex's unread set or Antigravity's view-timestamp annotations. Subagent threads and rows with agent metadata are excluded from this unread signal. |
+| Yellow / running | A non-archived Codex or Antigravity conversation has an active open turn owned by a live local process (or modified within the last 75 seconds when process inspection is unavailable). |
 | Green / idle | Neither unread nor running is true. |
 
 Red and yellow are separate booleans and may be active together; green is active only when both are false. A shared background collector discovers tasks and checks freshness every two seconds, independently of the 30-second quota refresh. Known rollout appends are coalesced for 150 ms and update activity without waiting for discovery.
 
-Automatic detection reads local Codex state only:
+Automatic detection reads local Codex and Antigravity metadata only:
 
-- unread thread IDs from `$CODEX_HOME/.codex-global-state.json`;
-- up to the 250 most recently updated non-archived rows from `$CODEX_HOME/state_5.sqlite`, queried in-process through system SQLite in read-only mode;
-- live Codex writer paths from in-process macOS process/open-file metadata; a bounded 256 KiB rollout tail on attachment, then only appended bytes. Silent live writers are attached even at startup; completed inactive readers are released after the activity window.
+- unread thread IDs from `$CODEX_HOME/.codex-global-state.json` and view timestamps from `~/.gemini/antigravity/annotations/*.pbtxt`;
+- up to the 250 most recently updated non-archived rows from `$CODEX_HOME/state_5.sqlite` (queried in-process through system SQLite in read-only mode) plus recent local Antigravity `transcript.jsonl` files under `~/.gemini/antigravity/brain`;
+- live local writer paths from in-process macOS process/open-file metadata; a bounded 256 KiB log tail on attachment, then only appended bytes. Silent live writers are attached even at startup; completed inactive readers are released after the activity window.
 
-The default `CODEX_HOME` is `~/.codex`. Reading the lights does not modify Codex's database, rollout files, unread set, or task state, and it does not make a network request.
+The default roots are `~/.codex` (`CODEX_HOME`) and `~/.gemini/antigravity` (`CODEX_BALANCE_ANTIGRAVITY_HOME`). Reading the lights does not modify either app's database, session logs, unread state, or task state, and it does not make a network request.
 
 For deterministic integration checks, `~/Library/Application Support/CodexBalance/task-status.json` can override automatic detection with JSON such as `{"state":"unread+running","override":true}`. Accepted state words include `idle`/`green`, `unread`/`red`, and `running`/`yellow`. `CODEX_BALANCE_STATE_DIR` relocates that file, `CODEX_BALANCE_TASK_LIGHT_MODE=manual` also accepts a plain-text state, and `CodexBalance --task-light-once` prints the resolved state without opening the UI.
 
@@ -84,7 +84,7 @@ The menu bar adds only a whole number and uppercase unit, such as **`86 TPS`**, 
 
 Activity updates refresh the readout even if quotas and lights are unchanged; a change from live to held updates the color even when the rounded digits stay the same. Quota errors remain visible in the popover while the independent local TPS continues updating. When no fresh rate is available, only the menu bar can briefly retain the last displayed number in the secondary text color. All tasks that contributed to it must still be open on the same turn and model. The five-second deadline starts on the first gap, never on a redraw or another wait event. A fresh measurement takes priority; task completion, replacement, or loss of monitoring clears the held reading immediately. Without a live or held reading the menu shows `— TPS`, not zero. Only currently generating tasks contribute to either readout; tools, approval waits, quiet/unknown tasks, completed tasks and orphan logs are excluded. The existing subscription and API/relay status formats, task lights, click-to-open behavior, and popover remain intact. The display uses a cancellable one-shot deadline, not another polling timer. It adds no request, helper, hook or persisted telemetry.
 
-The popover groups observed Codex App/CLI activity in the current `CODEX_HOME` by model, including subagents. Each model's primary readout uses an explicit TPS unit, such as **`≈ 86 TPS`**; the input-token amount is secondary. TPS means output tokens per second. Two rows fit in the fixed-height area; additional models scroll rather than being omitted. Value updates reuse the existing rows and preserve the quota card, optional animation, reset-credit bubble, and footer controls.
+The popover groups observed local Codex (`CODEX_HOME`) and Antigravity (`~/.gemini/antigravity`) sessions by model in a single vendor-neutral list, including subagents. Each model's primary readout uses an explicit TPS unit, such as **`≈ 86 TPS`**; the input-token amount is secondary. TPS means output tokens per second. Two rows fit in the fixed-height area; additional models scroll rather than being omitted. Value updates reuse the existing rows and preserve the quota card, optional animation, reset-credit bubble, and footer controls.
 
 | Display | Meaning |
 | --- | --- |
@@ -102,7 +102,7 @@ Valid samples stay attached to the session and model that produced them, for up 
 
 Within a turn, valid native `token_usage_record` records are authoritative and deduplicated by response ID. After one is observed, legacy `event_msg.token_count` mirrors are ignored even if their cumulative totals differ or they arrive late. Legacy-only turns remain supported, using their own cumulative counters for deduplication. If a turn switches from already used legacy accounting to native accounting, pending timing and the first potentially partial native interval are excluded until a clean native accounting boundary is available; earlier valid samples remain usable only while the task is eligible. Unusable accounting also invalidates the pending boundary instead of assigning its timing to a later response.
 
-The collector also reads macOS process/file-descriptor metadata in-process and matches each rollout path to a running Codex executable. A held rollout with an open turn remains counted across long silent generations/tool waits, including initial attachment after Balance restarts. Loaded but completed chats do not count, and unowned unfinished logs cannot claim a running task. Late item/accounting records do not reopen a completed turn. Parent-chat and subagent counts are shown separately when children contribute. When process inspection is unavailable, the existing log-only 75-second freshness rule remains: silent open turns are quiet/unknown, not proven running or finished. Only the 250 most recently updated, non-archived threads in this Codex home are candidates. Separate homes, remote machines, and other AI apps are not monitored. Unavailable database discovery is explicitly marked; already observed file activity can continue without inventing new tasks. The quota/account collector remains independent.
+The collector also reads macOS process/file-descriptor metadata in-process and matches each rollout path to a running Codex executable. A held rollout with an open turn remains counted across long silent generations/tool waits, including initial attachment after Balance restarts. Loaded but completed chats do not count, and unowned unfinished logs cannot claim a running task. Late item/accounting records do not reopen a completed turn. Parent-chat and subagent counts are shown separately when children contribute. When process inspection is unavailable, the existing log-only 75-second freshness rule remains: silent open turns are quiet/unknown, not proven running or finished. Only the 250 most recently updated, non-archived threads in this Codex home and recent conversations in the local Antigravity home are candidates. Separate homes, remote machines, and other AI apps are not monitored. Unavailable database discovery is explicitly marked; already observed file activity can continue without inventing new tasks. The quota/account collector remains independent.
 
 Implementation uses a single utility-priority serial queue, read-only system SQLite, macOS process/open-file metadata, native file-change notifications, metadata-only decoding, bounded line buffers, and bounded append batches. When an attached task receives a large tool result, the reader matches the call ID from its small header and discards the body. The wait ends at the record boundary; the return itself does not count as generation. A valid usage settlement can establish an otherwise unknown open turn when initial attachment skips an oversized tool result; it cannot reopen an observed completion or invent missing TPS timings. The tail stays limited to 256 KiB. The collector never scans the full session directory, launches a helper process for telemetry, subscribes to full desktop conversation snapshots, installs hooks, calls a model, writes Codex state, or persists/sends activity data. The model panel is updated only while open; closed-panel sampling continues for the task lights.
 

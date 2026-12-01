@@ -32,7 +32,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-VERSION = "0.8.13"
+VERSION = "0.8.16"
 DEFAULT_AC_HOME = Path(os.environ.get("CODEX_AC_HOME", str(Path.home() / ".codex-ac"))).expanduser()
 DEFAULT_CODEX_HOME = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).expanduser()
 RESET_CREDITS_URL = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
@@ -643,7 +643,7 @@ def save_registry(reg: Dict[str, Any], ac_home: Path = DEFAULT_AC_HOME) -> None:
 
 
 def validate_alias(alias: str) -> str:
-    if not ALIAS_RE.match(alias):
+    if not ALIAS_RE.fullmatch(alias):
         raise SystemExit(f"别名不合法：{alias!r}。只能用字母数字开头，后续支持 . _ -，长度 1-64。")
     if alias in RESERVED:
         raise SystemExit(f"别名 {alias!r} 是保留字，请换一个。")
@@ -3306,6 +3306,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_antigravity(args) -> None:
+    import antigravity_accounts
+
+    if getattr(args, "alias", None) is not None:
+        validate_alias(args.alias)
+    antigravity_accounts.run(args)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="codex-ac", description="本机 Codex 多账号管理器。")
     p.add_argument("--version", action="version", version=f"codex-ac {VERSION}")
@@ -3396,6 +3404,32 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--skip-expiry-check", action="store_true", help="跳过切换前过期检测")
     sp.add_argument("--keep-tmp", action="store_true", help="自动重登时保留临时 CODEX_HOME，调试用")
     sp.set_defaults(func=cmd_switch, account_lock=True)
+
+    ag = sub.add_parser("ag", help="管理本机 Antigravity 的 Google 登录")
+    ag.set_defaults(func=cmd_antigravity, ag_action="list")
+    ag_root_mode = ag.add_mutually_exclusive_group()
+    ag_root_mode.add_argument("--cached", action="store_true", help="只读本机快照，不发起网络请求")
+    ag_root_mode.add_argument("--refresh", action="store_true", help="立即并发刷新全部已保存账号")
+    ag.add_argument("--json", action="store_true", help="输出 JSON 格式概览")
+    ag.add_argument("--active-only", action="store_true", help="仅读取当前激活账号")
+    ag_commands = ag.add_subparsers()
+    for name, shortcuts, help_text in (
+        ("add", [], "首次保存当前账号，或打开 Google 官方登录添加另一个账号"),
+        ("switch", ["s"], "按别名切换已保存的登录"),
+        ("list", ["ls", "ll"], "并发列出全部 Google 账号、套餐和模型组额度（* 为当前账号）"),
+        ("current", [], "显示当前 Antigravity 别名"),
+        ("cancel", [], "取消尚未完成的登录，恢复之前的账号"),
+    ):
+        command = ag_commands.add_parser(name, aliases=shortcuts, help=help_text)
+        command.set_defaults(ag_action=name)
+        if name in {"add", "switch"}:
+            command.add_argument("alias", help="本机账号别名")
+        if name == "list":
+            mode = command.add_mutually_exclusive_group()
+            mode.add_argument("--cached", action="store_true", help="只读本机快照，不发起网络请求")
+            mode.add_argument("--refresh", action="store_true", help="立即并发刷新全部已保存账号")
+            command.add_argument("--json", action="store_true", help="输出 JSON 格式概览")
+            command.add_argument("--active-only", action="store_true", help="仅读取当前激活账号")
 
     sp = sub.add_parser("local-data", help="本地项目、置顶和聊天归属在 ca 切号时共用")
     sp.add_argument("action", choices=["status", "share", "separate"])

@@ -672,4 +672,109 @@ expect(Date().timeIntervalSince(changed) < 1, "known-file update is event-driven
 live.stop()
 RunLoop.current.run(until: Date().addingTimeInterval(0.2))
 sqlite3_close(db)
+
+let agHome = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("ag-home", isDirectory: true)
+try! FileManager.default.createDirectory(at: agHome.appendingPathComponent("annotations"), withIntermediateDirectories: true)
+var agDB: OpaquePointer?
+expect(sqlite3_open(agHome.appendingPathComponent("conversation_summaries.db").path, &agDB) == SQLITE_OK, "open synthetic Antigravity DB")
+expect(sqlite3_exec(agDB, """
+CREATE TABLE conversation_summaries (
+    conversation_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    last_modified_time TEXT NOT NULL,
+    parent_conversation_id TEXT NOT NULL DEFAULT '',
+    step_count INTEGER NOT NULL DEFAULT 0,
+    killed NUMERIC NOT NULL DEFAULT 0
+);
+""", nil, nil, nil) == SQLITE_OK, "create synthetic Antigravity schema")
+
+@MainActor func agStamp(_ offset: Double) -> String {
+    formatter.string(from: Date(timeIntervalSince1970: epoch + offset))
+}
+@MainActor func agSQLStamp(_ offset: Double) -> String {
+    agStamp(offset).replacingOccurrences(of: "T", with: " ")
+}
+@MainActor func writeAGTranscript(_ id: String, lines: [[String: Any]]) {
+    let dir = agHome.appendingPathComponent("brain/\(id)/.system_generated/logs", isDirectory: true)
+    try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    var raw = Data()
+    for item in lines {
+        raw.append(try! JSONSerialization.data(withJSONObject: item))
+        raw.append(10)
+    }
+    try! raw.write(to: dir.appendingPathComponent("transcript.jsonl"))
+}
+
+writeAGTranscript("ag-gen", lines: [
+    ["step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": agStamp(0)],
+    ["step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": agStamp(1),
+     "model": "gemini-4-carbon-high", "input_tokens": 5000, "cache_read_tokens": 25000, "output_tokens": 500,
+     "tool_calls": [["name": "read_file"]]],
+    ["step_index": 2, "type": "GENERIC", "status": "DONE", "created_at": agStamp(11),
+     "content": "Created At: \(agStamp(11))\nCompleted At: \(agStamp(13))\nOK"]
+])
+writeAGTranscript("ag-wait", lines: [
+    ["step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": agStamp(2)],
+    ["step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": agStamp(3),
+     "model": "claude-sonnet-4-6", "input_tokens": 4000, "cache_read_tokens": 10000, "output_tokens": 300,
+     "tool_calls": [["name": "run_command"], ["name": "read_file"]]],
+    ["step_index": 2, "type": "GENERIC", "status": "DONE", "created_at": agStamp(8),
+     "content": "Created At: \(agStamp(8))\nCompleted At: \(agStamp(9))\nOK"]
+])
+writeAGTranscript("ag-unread", lines: [
+    ["step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": agStamp(0)],
+    ["step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": agStamp(2),
+     "model": "gemini-4-carbon-high", "input_tokens": 1000, "cache_read_tokens": 0, "output_tokens": 200, "tool_calls": []]
+])
+writeAGTranscript("ag-archived", lines: [
+    ["step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": agStamp(0)],
+    ["step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": agStamp(2),
+     "model": "gemini-archived", "input_tokens": 1000, "cache_read_tokens": 0, "output_tokens": 200, "tool_calls": []]
+])
+expect(sqlite3_exec(agDB, """
+INSERT INTO conversation_summaries VALUES
+  ('ag-gen', 'CASCADE_RUN_STATUS_RUNNING', '\(agSQLStamp(13))', '', 3, 0),
+  ('ag-wait', 'CASCADE_RUN_STATUS_RUNNING', '\(agSQLStamp(9))', 'ag-gen', 3, 0),
+  ('ag-unread', 'CASCADE_RUN_STATUS_IDLE', '\(agSQLStamp(12))', '', 2, 0),
+  ('ag-archived', 'CASCADE_RUN_STATUS_RUNNING', '\(agSQLStamp(13))', '', 2, 0);
+""", nil, nil, nil) == SQLITE_OK, "insert synthetic Antigravity rows")
+try! Data("title:\"Unread\" last_user_view_time:{seconds:\(Int(epoch + 5)) nanos:0}".utf8)
+    .write(to: agHome.appendingPathComponent("annotations/ag-unread.pbtxt"))
+try! Data("title:\"Archived archived:false\" archived:true last_user_view_time:{seconds:\(Int(epoch + 1)) nanos:0}".utf8)
+    .write(to: agHome.appendingPathComponent("annotations/ag-archived.pbtxt"))
+
+let unifiedSnap = ModelActivityMonitor(
+    home: home,
+    antigravityHome: agHome,
+    openRollouts: { [first.resolvingSymlinksInPath().path] },
+    antigravityRunning: { true },
+    onUpdate: { _ in }
+).collectOnce(now: epoch + 15)
+expect(unifiedSnap.availability == .ready, "unified collector ready")
+expect(unifiedSnap.hasUnread, "unread Antigravity idle conversation lights red lamp")
+expect(!unifiedSnap.rows.contains { $0.model == "gemini-archived" }, "archived Antigravity conversation excluded even if quotes mention archived:false")
+let gemRow = unifiedSnap.rows.first { $0.model == "gemini-4-carbon-high" }
+expect(gemRow != nil && gemRow?.tasks == 1 && gemRow?.generating == 1, "active Antigravity generating task included")
+expect(gemRow?.inputTokens == 30000, "Antigravity input tokens include cache_read_tokens")
+expect(abs((gemRow?.outputTPS ?? 0) - 50.0) < 0.01, "Antigravity TPS excludes tool execution duration (500 / 10s = 50 TPS)")
+let claudeRow = unifiedSnap.rows.first { $0.model == "claude-sonnet-4-6" }
+expect(claudeRow != nil && claudeRow?.toolWaitingTasks == 1 && claudeRow?.generating == 0 && claudeRow?.outputTPS == nil,
+    "Antigravity multi-tool pending turn marked waiting without retained TPS")
+expect(claudeRow?.subagentTasks == 1, "Antigravity child conversation counted as subagent")
+let codexRow = unifiedSnap.rows.first { $0.model == "model-a" }
+expect(codexRow != nil && abs((codexRow?.outputTPS ?? 0) - 200.0) < 0.01, "Codex generating row coexists in unified list")
+expect(abs((unifiedSnap.overallTPS ?? 0) - (1300.0 / 14.0)) < 0.01,
+    "overall TPS combines Codex (800/4s) and Antigravity (500/10s) by duration-weighted total without vendor split")
+
+let stoppedAG = ModelActivityMonitor(
+    home: agHome.appendingPathComponent("missing-codex"),
+    antigravityHome: agHome,
+    openRollouts: { [] },
+    antigravityRunning: { false },
+    onUpdate: { _ in }
+).collectOnce(now: epoch + 15)
+expect(stoppedAG.rows.isEmpty && !stoppedAG.hasRunning && stoppedAG.hasUnread,
+    "when Antigravity process is not running, stale RUNNING rows do not claim active tasks while unread still works")
+
+sqlite3_close(agDB)
 print("model-activity: \(assertions) assertions passed")

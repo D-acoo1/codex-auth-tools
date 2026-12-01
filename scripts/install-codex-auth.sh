@@ -29,6 +29,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 mkdir -p "$LIB_DIR" "$BIN_DIR"
+install -m 700 "$ROOT/codex-auth/lib/antigravity_usage.py" "$LIB_DIR/antigravity_usage.py"
+install -m 700 "$ROOT/codex-auth/lib/antigravity_accounts.py" "$LIB_DIR/antigravity_accounts.py"
 install -m 700 "$ROOT/codex-auth/lib/codex-ac.py" "$LIB_DIR/codex-ac.py"
 install -m 700 "$ROOT/codex-auth/lib/list.mjs" "$LIB_DIR/list.mjs"
 install -m 700 "$ROOT/codex-auth/bin/codex-ac" "$BIN_DIR/codex-ac"

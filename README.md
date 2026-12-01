@@ -18,7 +18,7 @@ Codex stores the active login locally, but users who work with multiple accounts
 | **Codex Balance** | `CodexBalance` | Shows weekly quota or relay usage, task lights, and TPS in the menu bar, with full details in the popover. |
 | **Codex Auth** | `ca`, `codex-ac` | Saves, lists, renews, and switches local Codex login snapshots and API-compatible relay profiles. |
 
-The project has no hosted account service and no project-operated analytics backend. Account snapshots, API keys, cached usage, and configuration are persisted on the user's Mac; credentials are transmitted only to the selected ChatGPT or relay service when an authenticated operation requires them.
+The project has no hosted account service and no project-operated analytics backend. Account snapshots, API keys, cached usage, and configuration are persisted on the user's Mac; for Codex accounts, credentials are transmitted only to the selected ChatGPT or relay service when an authenticated operation requires them.
 
 ## Public project snapshot
 
@@ -56,27 +56,27 @@ It is **not** a team credential vault, a cloud account-sync service, or a replac
 
 ### Codex Balance
 
-- reads the active Codex login from `~/.codex/auth.json`;
+- reads the active Codex login from `~/.codex/auth.json` and, when present on the Mac, the active Antigravity login via `codex-ac`;
 - classifies quota windows by duration instead of API field order;
-- keeps the ChatGPT menu bar compact with weekly quota, task lights, and TPS; 5-hour details remain in the popover;
+- keeps the menu bar compact with weekly quota (including the active Antigravity weekly bottleneck when present), task lights, and TPS; 5-hour details remain in the popover;
 - shows a missing 5-hour limit as unlimited in the popover without copying the weekly value;
-- displays 5-hour, weekly, Credits, Spark, reset time, plan, account, and availability data;
+- displays the active Codex and active Antigravity accounts side by side in the top quota card (`5h`, `7d`, `Credits`, reset times, plan, and reset-credit expirations);
 - displays balance, cost, token usage, and request totals for supported relay endpoints;
 - appends a red/yellow/green task-attention indicator to the menu-bar quota summary;
 - refreshes quotas every 30 seconds and immediately when opened or manually refreshed;
-- groups local Codex activity by model, with input-token amounts and a stable 1-minute average output TPS;
-- follows account switches made by `ca` on the next refresh;
+- groups local Codex and Antigravity activity by model in a single vendor-neutral list, with input-token amounts and a stable 1-minute average output TPS;
+- follows account switches made by `ca` or `ca ag` on the next refresh;
 - supports Automatic/System plus 40 selectable UI languages;
 - keeps animation off by default for new installations and exposes optional styles/segments through the quota-card context menu.
 
 #### Task traffic lights
 
-The three lamps after the menu-bar quota summary describe **Codex task attention**, not quota health:
+The three lamps after the menu-bar quota summary describe **local Codex and Antigravity task attention**, not quota health:
 
 | Lamp | Meaning |
 | --- | --- |
-| Red | At least one user-visible Codex task updated within the last 24 hours is still unread. Subagent/background-agent threads do not raise the red light. |
-| Yellow | At least one unarchived task has an open turn and its rollout is held by a running Codex process, including silent tool/inference waits. If process inspection is unavailable, the fallback requires a rollout update within 75 seconds. |
+| Red | At least one user-visible Codex or Antigravity task updated within the last 24 hours is still unread. Subagent/background-agent threads do not raise the red light. |
+| Yellow | At least one unarchived Codex or Antigravity task has an open turn held by a running local process, including silent tool/inference waits. If process inspection is unavailable, the fallback requires a log update within 75 seconds. |
 | Green | No unread task needs attention and no task appears to be running. |
 
 Red and yellow are independent, so both can be lit when one result is waiting while another task is still running. Green is lit only when neither condition exists. Codex Balance checks this local state every two seconds, separately from quota refreshes, and does not mark a task as read or send task state over the network. This makes the status bar answer three different questions at a glance: **Does anything need me? Is anything still working? Is everything clear?**
@@ -85,7 +85,7 @@ Red and yellow are independent, so both can be lit when one result is waiting wh
 
 The menu bar also shows a compact **`86 TPS`** readout beside the quota/task lights, without a model name, extra icon, or approximation prefix. The bold purple number sits close to the lights, with a smaller, quieter TPS unit. Only **currently generating tasks** contribute: their valid responses settled in the last 60 seconds are combined as measured output tokens divided by the corresponding timed seconds, not an average of per-model averages. Tool execution, approval waits, quiet/unknown tasks, completed tasks and orphaned sessions do not contribute, even when another task uses the same model. Click the menu bar item to see per-model details in the popover. If generation briefly pauses, the menu bar dims its last reading for up to five seconds. New measurements restore the accent immediately; a finished or replaced contributor clears the old reading without waiting. A dash means no reading, not zero.
 
-The popover groups observed Codex App/CLI sessions in the current `CODEX_HOME` by model, including subagents. **The prominent readout, such as `≈ 86 TPS`, is the same duration-weighted average restricted to that model's currently generating tasks.** Concurrent responses contribute to the average, not a sum of speeds. A task exits TPS calculations as soon as its observed state changes to waiting or finished. A model with only waiting tasks remains visible with `— TPS`; a model with no open tasks disappears immediately. Recent samples stay in bounded memory for smoothing when the same task resumes generation on the same model; samples from another model never transfer. The smaller `Input` amount is each open task's latest input-token count, not input TPS; its `[1/3]` marker means one of three open tasks has a recent input count. Hover the TPS value for eligible-response and contributing-task counts. Balance can recognize the start of reasoning or text from local Codex stream events before the response is written to the session log. This can restore the task’s measured speed during generation; a tool return alone cannot, and an unmeasured task still has no numeric rate. If tool arguments or other output cannot be timed, only an independently counted and timed reasoning portion is usable; otherwise the reading is unavailable. Invalid timing excludes that whole response; native accounting takes precedence over legacy mirrors, while legacy-only turns remain supported. Counts settle after responses, so the readout is an approximate recent average, not an instantaneous per-token measurement or proof of an open model stream. A generating task without valid samples shows `— TPS`. Open tasks are matched to live Codex rollout writers, including silent long-running tasks after a Balance restart. Parent tasks and subagents have separate counts; late records do not reopen completed turns. Without process inspection, log-only activity becomes **quiet / waiting for updates** after 75 seconds. Other AI apps and separate Codex homes are not monitored. See [measurement details and limitations](docs/codex-balance.md#local-model-activity).
+The popover groups observed Codex App/CLI (`CODEX_HOME`) and Antigravity (`~/.gemini/antigravity`) sessions by model in one vendor-neutral list, including subagents. **The prominent readout, such as `≈ 86 TPS`, is the same duration-weighted average restricted to that model's currently generating tasks.** Concurrent responses contribute to the average, not a sum of speeds. A task exits TPS calculations as soon as its observed state changes to waiting or finished. A model with only waiting tasks remains visible with `— TPS`; a model with no open tasks disappears immediately. Recent samples stay in bounded memory for smoothing when the same task resumes generation on the same model; samples from another model never transfer. The smaller `Input` amount is each open task's latest input-token count, not input TPS; its `[1/3]` marker means one of three open tasks has a recent input count. Hover the TPS value for eligible-response and contributing-task counts. Balance can recognize the start of reasoning or text from local Codex stream events before the response is written to the session log. This can restore the task’s measured speed during generation; a tool return alone cannot, and an unmeasured task still has no numeric rate. If tool arguments or other output cannot be timed, only an independently counted and timed reasoning portion is usable; otherwise the reading is unavailable. Invalid timing excludes that whole response; native accounting takes precedence over legacy mirrors, while legacy-only turns remain supported. Counts settle after responses, so the readout is an approximate recent average, not an instantaneous per-token measurement or proof of an open model stream. A generating task without valid samples shows `— TPS`. Open tasks are matched to live local session writers, including silent long-running tasks after a Balance restart. Parent tasks and subagents have separate counts; late records do not reopen completed turns. Without process inspection, log-only activity becomes **quiet / waiting for updates** after 75 seconds. Other AI apps and separate homes are not monitored. See [measurement details and limitations](docs/codex-balance.md#local-model-activity).
 
 Local model activity is included in `v2026.10.23` and later releases.
 
@@ -168,6 +168,8 @@ ca keepalive --dry-run
 
 Enable `ca local-data share` once, then use `ca s <alias>` as usual. Your Mac keeps its current local workspace: removing a project in A does not bring it back in B, and a directory moved in B follows you back to A. Finish active turns first: the desktop app is closed to flush its state and reopened after switching. This does not copy chats or files, or transfer cloud projects, plugin installations or grants. See [shared desktop data](docs/codex-auth.md#share-desktop-projects-between-chatgpt-accounts).
 
+For Google Antigravity, `ca ag add personal` names your current sign-in, `ca ag add work` opens Google's sign-in for a second account, and `ca ag s personal` switches back. Run **`ca ag ll`** (or just `ca ag`) to refresh all saved accounts concurrently without switching logins: it shows each account's email, Google plan, Credits, and remaining 5-hour and weekly quotas with local reset times across Gemini and Claude/GPT. When an Antigravity account is active on the Mac, Codex Balance shows its current-account quota alongside Codex inside the top quota card and merges local Antigravity and Codex sessions in a unified model TPS list. `ca ag ll --cached` reads local snapshots offline. See [Antigravity accounts](docs/codex-auth.md#antigravity-accounts).
+
 API and relay profiles are supported too:
 
 ```bash
@@ -219,7 +221,7 @@ This repository review found no feature whose purpose is malware, credential exf
 | Unauthorized network request | Subscription requests go to `chatgpt.com`; relay requests go to the profile's configured URL. | Exact destinations are documented above. Review relay URLs and proxy variables before use. |
 | Filesystem damage | Install/uninstall scripts write known app, support, log, and LaunchAgent paths; `ca` updates Codex auth/config files. | Scripts do not require `sudo`; saved accounts are preserved on uninstall. Review diffs and back up local auth before testing changes. |
 | Prompt injection | The shipped runtime does not process natural language with an LLM, so this is not a direct runtime path today. | Any future AI-assisted issue/PR automation must treat repository text as untrusted and must not receive autonomous secret, shell, merge, or deployment authority. |
-| Supply chain | Runtime code has no third-party Swift packages; Python uses the standard library and JavaScript uses Node built-ins. The runtime still trusts executables resolved from `PATH` (`python3`, `codex`, `codex-auth`, `node`, `curl`, `osascript`, `open`) plus fixed macOS tools such as `/bin/zsh`, `/bin/sh`, `/usr/bin/security`, and `/usr/bin/codesign`. Source installation and release packaging additionally trust the current developer environment and standard macOS, Git, Swift, archive, launchd, and file utilities; prebuilt releases remain a binary trust decision. | Release packaging copies directory content only from Git-tracked files. Verify the release checksum, tag, `COMMIT`, internal manifest, and app signature; inspect executable resolution and source; prefer source builds when stronger provenance is required; review dependency or tool-path changes separately. |
+| Supply chain | Runtime code has no third-party Swift packages; Python uses the standard library and JavaScript uses Node built-ins. The runtime still trusts executables resolved from `PATH` (`python3`, `codex`, `codex-auth`, `agy`, `node`, `curl`, `osascript`, `open`) plus fixed macOS tools such as `/bin/zsh`, `/bin/sh`, `/usr/bin/security`, and `/usr/bin/codesign`. Source installation and release packaging additionally trust the current developer environment and standard macOS, Git, Swift, archive, launchd, and file utilities; prebuilt releases remain a binary trust decision. | Release packaging copies directory content only from Git-tracked files. Verify the release checksum, tag, `COMMIT`, internal manifest, and app signature; inspect executable resolution and source; prefer source builds when stronger provenance is required; review dependency or tool-path changes separately. |
 | Third-party contribution | A pull request can alter credential, command, network, or install behavior. | Require human review, tests, secret checks, and focused scrutiny of trust-boundary changes; never auto-publish an unreviewed fork/PR build. |
 
 The full threat model, reporting path, secure-install checklist, and file/network inventory are in [SECURITY.md](SECURITY.md).
@@ -275,6 +277,7 @@ codex-auth-tools/
 ```bash
 swift build --package-path codex-balance
 python3 tests/keepalive-auth.py
+python3 tests/antigravity-accounts.py
 python3 tests/token-totals.py
 bash tests/blackbox-ca-balance.sh
 git diff --check
@@ -306,7 +309,7 @@ Codex 会把当前登录状态保存在本机，但多账号或 API 中转用户
 | **Codex Balance** | `CodexBalance` | 状态栏展示周额度或中转用量、任务灯与 TPS，展开面板查看完整详情。 |
 | **Codex Auth** | `ca`, `codex-ac` | 在本机保存、查看、续期和切换 Codex 登录快照与 API 中转配置。 |
 
-项目没有托管账号服务，也没有项目方运营的数据统计后端。账号快照、API key、额度缓存和配置持久化在用户自己的 Mac 上；只有执行需要认证的操作时，凭据才会发送给当前选择的 ChatGPT 或中转服务。
+项目没有托管账号服务，也没有项目方运营的数据统计后端。账号快照、API key、额度缓存和配置持久化在用户自己的 Mac 上；Codex 账号只在需要认证的操作中把凭据发给选定的 ChatGPT 或中转服务。
 
 ## GitHub 公开指标
 
@@ -337,27 +340,27 @@ Codex 会把当前登录状态保存在本机，但多账号或 API 中转用户
 
 ### Codex Balance
 
-- 从 `~/.codex/auth.json` 读取当前 Codex 登录；
+- 从 `~/.codex/auth.json` 读取当前 Codex 登录，并在本机存在当前 Antigravity 登录时通过 `codex-ac` 读取其当前额度；
 - 按额度窗口真实周期分类，不依赖接口字段顺序；
-- ChatGPT 账号状态栏只展示周额度、任务灯与 TPS，5 小时信息保留在点击展开的面板中；
+- 状态栏紧凑展示周额度（本机有 Antigravity 登录时并列显示双端当前周剩余比例）、任务灯与 TPS，5 小时信息保留在点击展开的面板中；
 - 5 小时限制暂时消失时，面板显示“无限”，不会错误复制周额度；
-- 展示 5 小时、周额度、Credits、Spark、重置时间、套餐、账号和可用状态；
+- 在顶部额度卡片内对等展示当前 Codex 与当前 Antigravity 账号的 `5h`、`7d`、`Credits`、重置时间、套餐与重置券到期信息；
 - 对支持的中转接口展示余额、费用、token 用量和请求数；
 - 在状态栏额度后显示红、黄、绿三盏任务提示灯；
 - 每 30 秒刷新额度，打开面板或点击刷新时立即更新；
-- 按模型汇总本机 Codex 活动，显示输入 token 数及近1分钟平均输出 TPS；
-- `ca` 切换账号后，下一次刷新自动跟随；
+- 按模型在统一列表中汇总本机 Codex 与 Antigravity 活动，显示输入 token 数及近1分钟平均输出 TPS；
+- `ca` 或 `ca ag` 切换账号后，下一次刷新自动跟随；
 - 支持“自动/系统”和 40 种手动界面语言；
 - 新安装默认关闭动画，通过额度卡片右键菜单选择动画样式和展示段。
 
 #### 任务红绿灯
 
-状态栏额度后面的三盏灯表示的是 **Codex 任务是否需要注意**，不是额度是否健康：
+状态栏额度后面的三盏灯表示的是**本机 Codex 与 Antigravity 任务是否需要注意**，不是额度是否健康：
 
 | 灯 | 含义 |
 | --- | --- |
-| 红灯 | 最近 24 小时内至少有一个用户可见的 Codex 任务仍未阅读；subagent 和后台 agent 线程不会点亮红灯。 |
-| 黄灯 | 至少有一个未归档任务仍有开放 turn，且日志由运行中的 Codex 进程持有；长时间推理或工具等待也保留。进程检查不可用时，回退为最近75秒有日志更新。 |
+| 红灯 | 最近 24 小时内至少有一个用户可见的 Codex 或 Antigravity 任务仍未阅读；subagent 和后台 agent 线程不会点亮红灯。 |
+| 黄灯 | 至少有一个未归档的 Codex 或 Antigravity 任务仍有开放 turn，且日志由运行中的本机进程持有；长时间推理或工具等待也保留。进程检查不可用时，回退为最近75秒有日志更新。 |
 | 绿灯 | 没有需要查看的未读任务，也没有看起来仍在运行的任务。 |
 
 红灯和黄灯彼此独立，所以“一个结果等着查看，同时另一个任务仍在执行”时两盏灯可以一起亮；只有两种情况都不存在时才亮绿灯。Codex Balance 每 2 秒只读检查一次本机任务状态，这套检查与额度刷新相互独立，不会替用户把任务标成已读，也不会把任务状态发送到网络。这样看一眼状态栏就能同时知道：**有没有结果需要我看、有没有任务还在做、现在是不是全部清空。**
@@ -366,7 +369,7 @@ Codex 会把当前登录状态保存在本机，但多账号或 API 中转用户
 
 顶部菜单栏在额度与任务灯旁直接显示 **`86 TPS`**，不带模型名、额外图标或近似符号。紫色加粗数字紧邻任务灯，TPS单位使用更小的次要样式。**只有当前正在生成的任务参与计算**：这些任务近60秒内结算的有效响应，按可测输出 token 数 ÷ 对应片段的总秒数加权，不是各模型均值再做简单平均。执行工具、等待确认、静默待确认、已完成或失去进程归属的任务均排除；同模型的不同任务也分别筛选。点击控件打开面板查看各模型明细；同一任务短暂停顿时，菜单栏将上一个数字淡显最多 5 秒；有新读数立即恢复亮色，原读数中的任务结束或更换则不保留旧值。`— TPS` 表示没有读数，不是 0。
 
-面板按模型汇总当前 `CODEX_HOME` 下已观察到的 Codex App/CLI 会话，包含 subagent。**大号读数如 `≈ 86 TPS`，使用相同口径，只汇总该模型当前正在生成的任务。** 并发响应按生成时长加权，不相加速度；TPS取整减少抖动。观察到任务转为等待或结束时，立即退出速度计算；模型只剩等待任务时保留状态行，但显示 `— TPS`，没有开放任务的模型立即移除。近期样本仅在有界内存中保留，供同一任务恢复同模型生成时平滑读数，不会把旧模型样本算给新模型。较小的“输入”是开放任务最近一次响应的输入量，不是输入 TPS；其 `[1/3]` 仅表示三个开放任务中一个有近期输入计数。悬停TPS可查看符合条件的响应数和贡献任务数。本机 Codex 有输出事件时，控件可以在会话日志写完之前识别推理或文本已开始，显示该任务已有的实测均速。仅工具返回不会恢复数字；没有有效样本时也不会估算速度。工具参数等输出缺少计时时，只保留能单独匹配计数和时长的推理部分，否则不计入；非法计时排除整次响应，原生计数优先于旧版镜像，同时兼容旧版日志。计数在响应结束后结算，因此这是近期近似平均，不是逐 token 瞬时测速，也不能证明模型流正处于开启状态；正在生成但缺样本时也显示 `— TPS`。任务同时匹配正在运行的 Codex 进程持有的日志，支持重启控件后发现长静默任务；主任务与子任务分别计数，迟到记录不重新打开已结束任务。进程检查不可用时，75秒无日志后标为**等待更新**；不监测其他 AI 应用或独立 Codex Home。详见[计算口径与限制](docs/codex-balance.md#local-model-activity)。
+面板按模型在统一列表中汇总当前 `CODEX_HOME` 下的 Codex 会话与 `~/.gemini/antigravity` 下的 Antigravity 会话，包含 subagent。**大号读数如 `≈ 86 TPS`，使用相同口径，只汇总该模型当前正在生成的任务。** 并发响应按生成时长加权，不相加速度；TPS取整减少抖动。观察到任务转为等待或结束时，立即退出速度计算；模型只剩等待任务时保留状态行，但显示 `— TPS`，没有开放任务的模型立即移除。近期样本仅在有界内存中保留，供同一任务恢复同模型生成时平滑读数，不会把旧模型样本算给新模型。较小的“输入”是开放任务最近一次响应的输入量，不是输入 TPS；其 `[1/3]` 仅表示三个开放任务中一个有近期输入计数。悬停TPS可查看符合条件的响应数和贡献任务数。本机 Codex 有输出事件时，控件可以在会话日志写完之前识别推理或文本已开始，显示该任务已有的实测均速。仅工具返回不会恢复数字；没有有效样本时也不会估算速度。工具参数等输出缺少计时时，只保留能单独匹配计数和时长的推理部分，否则不计入；非法计时排除整次响应，原生计数优先于旧版镜像，同时兼容旧版日志。计数在响应结束后结算，因此这是近期近似平均，不是逐 token 瞬时测速，也不能证明模型流正处于开启状态；正在生成但缺样本时也显示 `— TPS`。任务同时匹配正在运行的本机进程持有的日志，支持重启控件后发现长静默任务；主任务与子任务分别计数，迟到记录不重新打开已结束任务。进程检查不可用时，75秒无日志后标为**等待更新**；不监测其他 AI 应用或独立目录。详见[计算口径与限制](docs/codex-balance.md#local-model-activity)。
 
 本机模型活动已包含在 `v2026.10.23` 及之后的 Release 中。
 
@@ -449,6 +452,8 @@ ca keepalive --dry-run
 
 执行一次 `ca local-data share`，之后照常用 `ca s <别名>`。同一台 Mac 以当前本地工作区为准：A 移除的项目不会在 B 重新出现，在 B 更改的聊天目录切回 A 也会保留。切号会关闭并重新打开桌面 App，请先结束正在运行的任务。不会复制聊天或项目文件，也不会转移云项目、插件安装或授权。详见[本地数据共用](docs/codex-auth.md#share-desktop-projects-between-chatgpt-accounts)。
 
+Google Antigravity 账号使用独立命令：`ca ag add personal` 给当前登录起名，`ca ag add work` 为第二个号打开 Google 官方登录，以后用 `ca ag s personal` 秒切。**`ca ag ll`**（或直接 `ca ag`）无需切号即可并发刷新全部已保存账号的邮箱、Google 套餐、Credits，以及 Gemini、Claude/GPT 各自的 5 小时和每周剩余额度与本地重置时间；本机存在当前 Antigravity 登录时，Codex Balance 会在顶部额度卡片内对等展示当前 Codex 与当前 Antigravity 账号额度，并将两边活跃会话合并到统一的本机模型 TPS 列表。`ca ag ll --cached` 完全离线。详见 [Antigravity 账号和额度](docs/codex-auth.md#antigravity-accounts)。
+
 API 与中转账号示例：
 
 ```bash
@@ -500,7 +505,7 @@ x-api-key: <profile key>
 | 未授权网络请求 | 订阅模式访问 `chatgpt.com`，中转模式访问账号配置的地址。 | 上面列出了确切目标；使用前检查中转 URL 和代理环境变量。 |
 | 文件系统破坏 | 安装/卸载会写已知 App、支持目录、日志和 LaunchAgent 路径；`ca` 会更新 Codex 登录与配置。 | 不使用 `sudo`，卸载会保留已保存账号；测试改动前应备份本机登录状态并审查差异。 |
 | Prompt Injection | 当前发行版不会把自然语言交给 LLM，所以不是现有运行时入口。 | 未来如果用 AI 处理 Issue/PR，必须把仓库内容视为不可信输入，不能自动获得凭据、shell、合并或发布权限。 |
-| 供应链攻击 | Swift 无第三方 Package，Python 使用标准库，JavaScript 只使用 Node 内置模块。运行时仍会信任从 `PATH` 找到的 `python3`、`codex`、`codex-auth`、`node`、`curl`、`osascript`、`open`，以及 `/bin/zsh`、`/bin/sh`、`/usr/bin/security`、`/usr/bin/sqlite3`、`/usr/bin/codesign` 等固定 macOS 工具。源码安装和 Release 打包还会信任当前开发环境中的 macOS、Git、Swift、压缩、launchd 和文件工具；预编译包仍然需要信任。 | 打包时只会从 Git 已跟踪文件复制目录内容。校验 Release checksum、tag、`COMMIT`、内部清单和 App 签名；检查可执行程序解析与源码；需要更强来源保证时自行构建；新增依赖或工具路径必须单独审查。 |
+| 供应链攻击 | Swift 无第三方 Package，Python 使用标准库，JavaScript 只使用 Node 内置模块。运行时仍会信任从 `PATH` 找到的 `python3`、`codex`、`codex-auth`、`agy`、`node`、`curl`、`osascript`、`open`，以及 `/bin/zsh`、`/bin/sh`、`/usr/bin/security`、`/usr/bin/sqlite3`、`/usr/bin/codesign` 等固定 macOS 工具。源码安装和 Release 打包还会信任当前开发环境中的 macOS、Git、Swift、压缩、launchd 和文件工具；预编译包仍然需要信任。 | 打包时只会从 Git 已跟踪文件复制目录内容。校验 Release checksum、tag、`COMMIT`、内部清单和 App 签名；检查可执行程序解析与源码；需要更强来源保证时自行构建；新增依赖或工具路径必须单独审查。 |
 | 第三方贡献风险 | PR 可以修改凭据、命令、网络或安装路径。 | 必须人工审查、执行测试和凭据检查；未经审查的 fork/PR 构建不能自动发布。 |
 
 完整威胁边界、漏洞报告方式、安全安装检查和文件/网络清单见 [SECURITY.md](SECURITY.md)。
@@ -556,6 +561,7 @@ codex-auth-tools/
 ```bash
 swift build --package-path codex-balance
 python3 tests/keepalive-auth.py
+python3 tests/antigravity-accounts.py
 bash tests/blackbox-ca-balance.sh
 git diff --check
 ```
