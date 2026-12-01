@@ -1085,7 +1085,6 @@ final class UsageCardView: NSView {
     private let themeMode: CardThemeMode
     private var trainSegmentMask: Int
     private let onTrainClick: () -> Void
-    private let onAnimationSettingsRequest: (UsageCardView, NSPoint) -> Void
     private let fastestTrainPeriod: TimeInterval = 4.5
     private let slowestTrainPeriod: TimeInterval = 24.0
     private var trainLayer: CALayer?
@@ -1139,8 +1138,7 @@ final class UsageCardView: NSView {
         trainStartTime: TimeInterval,
         themeMode: CardThemeMode,
         trainSegmentMask: Int,
-        onTrainClick: @escaping () -> Void,
-        onAnimationSettingsRequest: @escaping (UsageCardView, NSPoint) -> Void
+        onTrainClick: @escaping () -> Void
     ) {
         self.summary = summary
         self.errorText = errorText
@@ -1152,12 +1150,10 @@ final class UsageCardView: NSView {
         self.themeMode = themeMode
         self.trainSegmentMask = trainSegmentMask & ((1 << Self.maximumTrainSegmentCount) - 1)
         self.onTrainClick = onTrainClick
-        self.onAnimationSettingsRequest = onAnimationSettingsRequest
         let height = Self.preferredHeight(for: antigravity)
         super.init(frame: NSRect(x: 0, y: 0, width: 410, height: height))
         wantsLayer = true
         layer?.masksToBounds = false
-        toolTip = animationSettingsHint()
         resetCreditsButton.isBordered = false
         resetCreditsButton.alignment = .right
         resetCreditsButton.target = resetCreditsTarget
@@ -1512,6 +1508,10 @@ final class UsageCardView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) {
+            super.rightMouseDown(with: event)
+            return
+        }
         let point = convert(event.locationInWindow, from: nil)
         let card = bounds.insetBy(dx: 10, dy: 10)
         if card.contains(point) {
@@ -1523,16 +1523,6 @@ final class UsageCardView: NSView {
         super.mouseDown(with: event)
     }
 
-    override func rightMouseDown(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        let card = bounds.insetBy(dx: 10, dy: 10)
-        if card.contains(point) {
-            onAnimationSettingsRequest(self, point)
-            return
-        }
-        super.rightMouseDown(with: event)
-    }
-
     func updateTrainPresentation(styleIndex: Int, segmentMask: Int) {
         let nextStyleIndex = max(0, styleIndex) % Self.styleCount
         let nextSegmentMask = segmentMask & ((1 << Self.maximumTrainSegmentCount) - 1)
@@ -1542,10 +1532,6 @@ final class UsageCardView: NSView {
         trainSegmentMask = nextSegmentMask
         trainSegmentImageCache.removeAll()
         startTrainAnimation()
-    }
-
-    private func animationSettingsHint() -> String {
-        L10n.shared.effectiveCode.hasPrefix("zh") ? "右键设置动画" : "Right-click for animation settings"
     }
 
     private func startTrainAnimation() {
@@ -2385,9 +2371,11 @@ final class UsageCardView: NSView {
 
 final class ThemePanelView: NSView {
     let themeMode: CardThemeMode
+    var contextMenuProvider: (() -> NSMenu)?
 
-    init(frame frameRect: NSRect, themeMode: CardThemeMode) {
+    init(frame frameRect: NSRect, themeMode: CardThemeMode, contextMenuProvider: (() -> NSMenu)? = nil) {
         self.themeMode = themeMode
+        self.contextMenuProvider = contextMenuProvider
         super.init(frame: frameRect)
         wantsLayer = true
         // NSPopover owns the outer rounded shape. A second content mask exposes
@@ -2396,6 +2384,18 @@ final class ThemePanelView: NSView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        contextMenuProvider?()
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if let menu = contextMenuProvider?() {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+            return
+        }
+        super.rightMouseDown(with: event)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -2603,7 +2603,7 @@ final class ResetCreditsBubbleView: NSView {
 }
 
 final class ResetCreditsDismissOverlayView: NSButton {
-    private let passthroughRects: [NSRect]
+    var passthroughRects: [NSRect]
     private let onDismiss: () -> Void
     private var didDismiss = false
 
@@ -2658,147 +2658,39 @@ final class ResetCreditsDismissOverlayView: NSButton {
     }
 }
 
-final class AnimationSettingsViewController: NSViewController {
-    private let onAnimationToggle: (Bool) -> Void
-    private let onStyleChange: (Int) -> Void
-    private let onSegmentToggle: (Int) -> Void
-
-    init(
-        trainStyleIndex: Int,
-        trainSegmentMask: Int,
-        onAnimationToggle: @escaping (Bool) -> Void,
-        onStyleChange: @escaping (Int) -> Void,
-        onSegmentToggle: @escaping (Int) -> Void
-    ) {
-        self.onAnimationToggle = onAnimationToggle
-        self.onStyleChange = onStyleChange
-        self.onSegmentToggle = onSegmentToggle
-        super.init(nibName: nil, bundle: nil)
-
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 272, height: 142))
-        let enabled = trainSegmentMask != 0
-        root.addSubview(settingsLabel(animationText("animationSettings"), x: 16, y: 111, width: 112, weight: .semibold))
-
-        let animationToggle = NSButton(
-            checkboxWithTitle: animationText("showAnimation"),
-            target: self,
-            action: #selector(animationToggleChanged(_:))
-        )
-        animationToggle.frame = NSRect(x: 142, y: 106, width: 116, height: 24)
-        animationToggle.state = enabled ? .on : .off
-        root.addSubview(animationToggle)
-
-        root.addSubview(settingsLabel(animationText("animationStyle"), x: 16, y: 70, width: 68))
-        let style = NSPopUpButton(frame: NSRect(x: 92, y: 65, width: 164, height: 28), pullsDown: false)
-        for (index, title) in animationStyleNames().enumerated() {
-            style.addItem(withTitle: title)
-            style.lastItem?.representedObject = index
-        }
-        style.selectItem(at: max(0, trainStyleIndex) % UsageCardView.styleCount)
-        style.target = self
-        style.action = #selector(styleChanged(_:))
-        style.isEnabled = enabled
-        root.addSubview(style)
-
-        root.addSubview(settingsLabel(animationText("animationSegments"), x: 16, y: 27, width: 68))
-        let segmentWidth: CGFloat = 28
-        let segmentGap: CGFloat = 6
-        for index in 0..<UsageCardView.maximumTrainSegmentCount {
-            let selected = (trainSegmentMask & (1 << index)) != 0
-            let button = NSButton(title: "\(index + 1)", target: self, action: #selector(segmentChanged(_:)))
-            button.frame = NSRect(
-                x: 92 + CGFloat(index) * (segmentWidth + segmentGap),
-                y: 22,
-                width: segmentWidth,
-                height: 28
-            )
-            button.tag = index
-            button.bezelStyle = .rounded
-            button.setButtonType(.toggle)
-            button.state = selected ? .on : .off
-            button.isBordered = false
-            button.wantsLayer = true
-            button.layer?.cornerRadius = 7
-            button.layer?.backgroundColor = (selected ? NSColor.controlAccentColor : NSColor.controlColor).cgColor
-            button.attributedTitle = NSAttributedString(
-                string: "\(index + 1)",
-                attributes: [
-                    .foregroundColor: selected ? NSColor.white : NSColor.labelColor,
-                    .font: NSFont.systemFont(ofSize: 12, weight: .semibold)
-                ]
-            )
-            button.isEnabled = enabled
-            button.alphaValue = enabled ? 1 : 0.42
-            root.addSubview(button)
-        }
-
-        self.view = root
-        preferredContentSize = root.frame.size
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    @objc private func animationToggleChanged(_ sender: NSButton) {
-        onAnimationToggle(sender.state == .on)
-    }
-
-    @objc private func styleChanged(_ sender: NSPopUpButton) {
-        guard let index = sender.selectedItem?.representedObject as? Int else { return }
-        onStyleChange(index)
-    }
-
-    @objc private func segmentChanged(_ sender: NSButton) {
-        guard sender.tag >= 0, sender.tag < UsageCardView.maximumTrainSegmentCount else { return }
-        onSegmentToggle(sender.tag)
-    }
-
-    private func settingsLabel(_ text: String, x: CGFloat, y: CGFloat, width: CGFloat, weight: NSFont.Weight = .medium) -> NSTextField {
-        let field = NSTextField(labelWithString: text)
-        field.frame = NSRect(x: x, y: y, width: width, height: 20)
-        field.font = .systemFont(ofSize: 12, weight: weight)
-        field.textColor = .labelColor
-        field.lineBreakMode = .byTruncatingTail
-        return field
-    }
-
-    private func animationText(_ key: String) -> String {
-        let chinese = L10n.shared.effectiveCode.hasPrefix("zh")
-        switch key {
-        case "animationSettings": return chinese ? "动画设置" : "Animation"
-        case "showAnimation": return chinese ? "展示动画" : "Show animation"
-        case "animationStyle": return chinese ? "动画样式" : "Style"
-        case "animationSegments": return chinese ? "展示段" : "Segments"
-        default: return key
-        }
-    }
-
-    private func animationStyleNames() -> [String] {
-        if L10n.shared.effectiveCode.hasPrefix("zh") {
-            return ["星际列车", "奇幻列车", "工具列车", "元素列车", "飞剑"]
-        }
-        return ["Space Train", "RPG Train", "Tool Train", "Elemental Train", "Flying Sword"]
-    }
-}
-
 final class CodexPanelViewController: NSViewController {
+    private static let bottomInset: CGFloat = 12
+    private static let cardGap: CGFloat = 4
+    private static var verticalChrome: CGFloat { bottomInset + cardGap }
+
     private weak var cardView: UsageCardView?
     private var modelActivityView: ModelActivityView?
+    private weak var resetCreditsBubble: ResetCreditsBubbleView?
+    private weak var resetCreditsOverlay: ResetCreditsDismissOverlayView?
+    private let bubbleSummary: CodexUsageSummary?
+    private let maxVisibleRowsOverride: Int?
 
-    static func preferredHeight(for antigravity: AntigravityQuotaSnapshot?) -> CGFloat {
-        194 + UsageCardView.preferredHeight(for: antigravity)
+    static func defaultMaxVisibleRows(cardHeight: CGFloat, screenVisibleHeight: CGFloat? = NSScreen.main?.visibleFrame.height) -> Int {
+        let usableScreen = (screenVisibleHeight ?? 920) - 60
+        let maxList = max(ModelActivityView.rowStride * 2, usableScreen - verticalChrome - cardHeight - ModelActivityView.chromeHeight)
+        return max(2, min(15, Int(floor(maxList / ModelActivityView.rowStride))))
+    }
+
+    static func preferredHeight(
+        for antigravity: AntigravityQuotaSnapshot?,
+        modelActivity: ModelActivitySnapshot = ModelActivitySnapshot(),
+        maxVisibleRows: Int? = nil
+    ) -> CGFloat {
+        let cardHeight = UsageCardView.preferredHeight(for: antigravity)
+        let resolvedMaxRows = maxVisibleRows ?? defaultMaxVisibleRows(cardHeight: cardHeight)
+        let activityHeight = ModelActivityView.preferredHeight(forRowCount: modelActivity.rows.count, maxVisibleRows: resolvedMaxRows)
+        return verticalChrome + activityHeight + cardHeight
     }
 
     init(
         summary: CodexUsageSummary?,
         errorText: String?,
         target: AnyObject,
-        refreshAction: Selector,
-        openAction: Selector,
-        quitAction: Selector,
-        languageAction: Selector,
-        themeAction: Selector,
         resetCreditsAction: Selector,
         trainStyleIndex: Int,
         trainStartTime: TimeInterval,
@@ -2807,15 +2699,23 @@ final class CodexPanelViewController: NSViewController {
         showResetCreditsDetail: Bool,
         dismissResetCredits: @escaping () -> Void,
         trainClickAction: @escaping () -> Void,
-        animationSettingsAction: @escaping (UsageCardView, NSPoint) -> Void,
+        contextMenuProvider: (() -> NSMenu)? = nil,
         modelActivity: ModelActivitySnapshot = ModelActivitySnapshot(),
-        antigravity: AntigravityQuotaSnapshot? = nil
+        antigravity: AntigravityQuotaSnapshot? = nil,
+        maxVisibleRows: Int? = nil
     ) {
+        self.bubbleSummary = summary
+        self.maxVisibleRowsOverride = maxVisibleRows
         super.init(nibName: nil, bundle: nil)
-        let l = L10n.shared
         let cardHeight = UsageCardView.preferredHeight(for: antigravity)
-        let panelHeight = 194 + cardHeight
-        let root = ThemePanelView(frame: NSRect(x: 0, y: 0, width: 410, height: panelHeight), themeMode: themeMode)
+        let resolvedMaxRows = maxVisibleRows ?? Self.defaultMaxVisibleRows(cardHeight: cardHeight)
+        let activityHeight = ModelActivityView.preferredHeight(forRowCount: modelActivity.rows.count, maxVisibleRows: resolvedMaxRows)
+        let panelHeight = Self.verticalChrome + activityHeight + cardHeight
+        let root = ThemePanelView(
+            frame: NSRect(x: 0, y: 0, width: 410, height: panelHeight),
+            themeMode: themeMode,
+            contextMenuProvider: contextMenuProvider
+        )
         root.appearance = panelAppearance(for: themeMode)
         root.wantsLayer = true
         root.layer?.backgroundColor = NSColor.clear.cgColor
@@ -2833,66 +2733,22 @@ final class CodexPanelViewController: NSViewController {
             trainStartTime: trainStartTime,
             themeMode: themeMode,
             trainSegmentMask: trainSegmentMask,
-            onTrainClick: trainClickAction,
-            onAnimationSettingsRequest: animationSettingsAction
+            onTrainClick: trainClickAction
         )
-        card.frame = NSRect(x: 0, y: 194, width: 410, height: cardHeight)
+        card.frame = NSRect(x: 0, y: Self.verticalChrome + activityHeight, width: 410, height: cardHeight)
         root.addSubview(card)
         cardView = card
 
-        let activity = ModelActivityView(frame: NSRect(x: 22, y: 82, width: 366, height: 108), primary: primaryTextColor, secondary: secondaryTextColor, light: panelLight)
-        activity.update(modelActivity)
+        let activity = ModelActivityView(
+            frame: NSRect(x: 22, y: Self.bottomInset, width: 366, height: activityHeight),
+            primary: primaryTextColor,
+            secondary: secondaryTextColor,
+            light: panelLight,
+            maxVisibleRows: resolvedMaxRows
+        )
+        activity.update(modelActivity, maxVisibleRows: resolvedMaxRows)
         root.addSubview(activity)
         modelActivityView = activity
-
-        let panelWidth = root.bounds.width
-        let horizontalInset: CGFloat = 22
-        let controlGap: CGFloat = 12
-        let actionControlWidth = (panelWidth - horizontalInset * 2 - controlGap * 2) / 3
-        let firstColumn = horizontalInset
-        let secondColumn = firstColumn + actionControlWidth + controlGap
-        let thirdColumn = secondColumn + actionControlWidth + controlGap
-        let settingsControlWidth = (panelWidth - horizontalInset * 2 - controlGap) / 2
-        let settingsRowY: CGFloat = 46
-        let actionsRowY: CGFloat = 14
-
-        let refresh = NSButton(title: l.t("refresh"), target: target, action: refreshAction)
-        refresh.frame = NSRect(x: firstColumn, y: actionsRowY, width: actionControlWidth, height: 28)
-        refresh.bezelStyle = .rounded
-        root.addSubview(refresh)
-
-        let open = NSButton(title: l.t("usagePage"), target: target, action: openAction)
-        open.frame = NSRect(x: secondColumn, y: actionsRowY, width: actionControlWidth, height: 28)
-        open.bezelStyle = .rounded
-        root.addSubview(open)
-
-        let theme = NSButton(title: themeMode.buttonTitle(), target: target, action: themeAction)
-        theme.frame = NSRect(x: horizontalInset, y: settingsRowY, width: settingsControlWidth, height: 28)
-        theme.bezelStyle = .rounded
-        root.addSubview(theme)
-
-        let language = NSPopUpButton(
-            frame: NSRect(x: horizontalInset + settingsControlWidth + controlGap, y: settingsRowY, width: settingsControlWidth, height: 28),
-            pullsDown: false
-        )
-        language.bezelStyle = .rounded
-        language.alignment = .center
-        for option in l.languageMenuOptions() {
-            language.addItem(withTitle: l.displayLanguageTitle(option))
-            language.lastItem?.representedObject = option.code
-        }
-        if let index = language.itemArray.firstIndex(where: { ($0.representedObject as? String) == l.selectedOptionCode }) {
-            language.selectItem(at: index)
-        }
-        language.setTitle(l.languageButtonTitle())
-        language.target = target
-        language.action = languageAction
-        root.addSubview(language)
-
-        let quit = NSButton(title: l.t("quit"), target: target, action: quitAction)
-        quit.frame = NSRect(x: thirdColumn, y: actionsRowY, width: actionControlWidth, height: 28)
-        quit.bezelStyle = .rounded
-        root.addSubview(quit)
 
         if showResetCreditsDetail,
            let summary,
@@ -2911,8 +2767,20 @@ final class CodexPanelViewController: NSViewController {
         cardView?.updateTrainPresentation(styleIndex: styleIndex, segmentMask: segmentMask)
     }
 
-    func updateModelActivity(_ snapshot: ModelActivitySnapshot) {
-        modelActivityView?.update(snapshot)
+    @discardableResult
+    func updateModelActivity(_ snapshot: ModelActivitySnapshot) -> CGFloat {
+        let cardHeight = cardView?.frame.height ?? 160
+        let resolvedMaxRows = maxVisibleRowsOverride ?? Self.defaultMaxVisibleRows(cardHeight: cardHeight)
+        let activityHeight = ModelActivityView.preferredHeight(forRowCount: snapshot.rows.count, maxVisibleRows: resolvedMaxRows)
+        let panelHeight = Self.verticalChrome + activityHeight + cardHeight
+        if abs(view.frame.height - panelHeight) > 0.5 {
+            view.frame.size.height = panelHeight
+            modelActivityView?.frame = NSRect(x: 22, y: Self.bottomInset, width: 366, height: activityHeight)
+            cardView?.frame = NSRect(x: 0, y: Self.verticalChrome + activityHeight, width: 410, height: cardHeight)
+            repositionResetCreditsBubble()
+        }
+        modelActivityView?.update(snapshot, maxVisibleRows: resolvedMaxRows)
+        return panelHeight
     }
 
     func updateAntigravity(_ snapshot: AntigravityQuotaSnapshot?) -> Bool {
@@ -2934,7 +2802,7 @@ final class CodexPanelViewController: NSViewController {
         }
     }
 
-    private func addResetCreditsBubble(_ root: NSView, card: UsageCardView, summary: CodexUsageSummary, panelLight: Bool, dismiss: @escaping () -> Void) {
+    private static func resetBubbleGeometry(in root: NSView, card: UsageCardView, summary: CodexUsageSummary) -> (triggerFrame: NSRect, bubbleFrame: NSRect, arrowTipX: CGFloat, pointsUp: Bool) {
         let lineCount = max(1, min(5, summary.resetCredits.count))
         let triggerFrame = card.convert(card.resetTriggerFrame, to: root)
         let bubbleWidth = ResetCreditsBubbleView.preferredWidth(for: summary)
@@ -2942,24 +2810,36 @@ final class CodexPanelViewController: NSViewController {
         let bubbleX = max(12, min(root.bounds.width - bubbleWidth - 12, triggerFrame.maxX - bubbleWidth))
         let fitsAbove = triggerFrame.maxY + 1 + bubbleHeight <= root.bounds.height - 6
         let bubbleY = fitsAbove ? (triggerFrame.maxY + 1) : (triggerFrame.minY - bubbleHeight + 2)
-        let bubbleFrame = NSRect(
-            x: bubbleX,
-            y: bubbleY,
-            width: bubbleWidth,
-            height: bubbleHeight
-        )
+        let bubbleFrame = NSRect(x: bubbleX, y: bubbleY, width: bubbleWidth, height: bubbleHeight)
         let triggerTextCenterX = triggerFrame.maxX - 20
+        return (triggerFrame, bubbleFrame, triggerTextCenterX - bubbleFrame.minX, !fitsAbove)
+    }
+
+    private func repositionResetCreditsBubble() {
+        guard let card = cardView,
+              let summary = bubbleSummary,
+              let bubble = resetCreditsBubble else { return }
+        let geom = Self.resetBubbleGeometry(in: view, card: card, summary: summary)
+        bubble.frame = geom.bubbleFrame
+        if let overlay = resetCreditsOverlay {
+            overlay.frame = view.bounds
+            overlay.passthroughRects = [geom.triggerFrame, geom.bubbleFrame]
+        }
+    }
+
+    private func addResetCreditsBubble(_ root: NSView, card: UsageCardView, summary: CodexUsageSummary, panelLight: Bool, dismiss: @escaping () -> Void) {
+        let geom = Self.resetBubbleGeometry(in: root, card: card, summary: summary)
         let bubble = ResetCreditsBubbleView(
-            frame: bubbleFrame,
+            frame: geom.bubbleFrame,
             summary: summary,
             panelLight: panelLight,
-            arrowTipX: triggerTextCenterX - bubbleFrame.minX,
-            pointsUp: !fitsAbove
+            arrowTipX: geom.arrowTipX,
+            pointsUp: geom.pointsUp
         )
         bubble.alphaValue = 0
         var overlay: ResetCreditsDismissOverlayView?
         var isDismissing = false
-        overlay = ResetCreditsDismissOverlayView(frame: root.bounds, passthroughRects: [triggerFrame, bubbleFrame]) {
+        overlay = ResetCreditsDismissOverlayView(frame: root.bounds, passthroughRects: [geom.triggerFrame, geom.bubbleFrame]) {
             guard !isDismissing else { return }
             isDismissing = true
             dismiss()
@@ -2972,8 +2852,10 @@ final class CodexPanelViewController: NSViewController {
         }
         if let overlay {
             root.addSubview(overlay)
+            resetCreditsOverlay = overlay
         }
         root.addSubview(bubble)
+        resetCreditsBubble = bubble
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.10
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -3050,7 +2932,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
 
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
-    private let animationSettingsPopover = NSPopover()
     private let fetcher = CodexUsageFetcher()
     private let antigravityFetcher = AntigravityUsageFetcher()
     private var timer: Timer?
@@ -3070,7 +2951,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
     private var lastNonzeroTrainSegmentMask = AppDelegate.storedLastNonzeroTrainSegmentMask()
     private var cardThemeMode = CardThemeMode.stored
     private var resetCreditsDetailVisible = false
-    private var animationSettingsNeedsPanelRefresh = false
     private let trainStartTime = Date.timeIntervalSinceReferenceDate
     private let taskStatusFile = AppDelegate.defaultTaskStatusFile()
 
@@ -3079,11 +2959,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         taskLightState = readManualTaskLightState(requireOverride: true) ?? .idle
         updateStatusButton(title: "5h … / 7d …")
         statusItem.button?.target = self
-        statusItem.button?.action = #selector(togglePopover(_:))
+        statusItem.button?.action = #selector(handleStatusItemClick(_:))
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         popover.behavior = .applicationDefined
         popover.delegate = self
-        animationSettingsPopover.behavior = .transient
-        animationSettingsPopover.delegate = self
         updatePopoverContent()
         antigravityFetcher.fetch(cachedOnly: true) { [weak self] cached in
             guard let cached else { return }
@@ -3143,11 +3022,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
                     delegate.refreshStatusItemTitle()
                 }
                 if delegate.popover.isShown == true {
-                    if delegate.animationSettingsPopover.isShown {
-                        delegate.animationSettingsNeedsPanelRefresh = true
-                    } else {
-                        delegate.updatePopoverContent()
-                    }
+                    delegate.updatePopoverContent()
                 }
             }
         }
@@ -3165,10 +3040,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
                     self.lastAntigravity = snapshot
                     self.refreshStatusItemTitle()
                     if self.popover.isShown {
-                        if self.animationSettingsPopover.isShown {
-                            self.animationSettingsNeedsPanelRefresh = true
-                        } else if let panel = self.popover.contentViewController as? CodexPanelViewController,
-                                  panel.updateAntigravity(snapshot) {
+                        if let panel = self.popover.contentViewController as? CodexPanelViewController,
+                           panel.updateAntigravity(snapshot) {
                             return
                         } else {
                             self.updatePopoverContent()
@@ -3199,6 +3072,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
     }
 
 
+    @objc private func handleStatusItemClick(_ sender: Any?) {
+        let event = NSApp.currentEvent
+        let isRightClick = event?.type == .rightMouseUp
+            || event?.type == .rightMouseDown
+            || (event?.modifierFlags.contains(.control) == true)
+        if isRightClick {
+            showStatusItemContextMenu()
+        } else {
+            togglePopover(sender)
+        }
+    }
+
+    private func showStatusItemContextMenu() {
+        guard let button = statusItem.button else { return }
+        if popover.isShown {
+            closePopover(nil)
+        }
+        let menu = buildContextMenu()
+        let y = button.isFlipped ? button.bounds.maxY + 2 : -2
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: y), in: button)
+    }
+
     @objc private func togglePopover(_ sender: Any?) {
         if popover.isShown {
             closePopover(sender)
@@ -3208,7 +3103,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
     }
 
     private func showPopover() {
-        closeAnimationSettingsPopover()
         closeResetCreditsPopover()
         updatePopoverContent()
         refresh(nil)
@@ -3218,7 +3112,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
     }
 
     private func closePopover(_ sender: Any?) {
-        closeAnimationSettingsPopover()
         closeResetCreditsPopover()
         popover.performClose(sender)
         removeOutsideClickMonitor()
@@ -3226,14 +3119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
 
     func popoverDidClose(_ notification: Notification) {
         if notification.object as? NSPopover === popover {
-            closeAnimationSettingsPopover()
             closeResetCreditsPopover()
             removeOutsideClickMonitor()
-        } else if notification.object as? NSPopover === animationSettingsPopover {
-            if animationSettingsNeedsPanelRefresh, popover.isShown {
-                animationSettingsNeedsPanelRefresh = false
-                updatePopoverContent()
-            }
         }
     }
 
@@ -3259,11 +3146,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
             summary: lastSummary,
             errorText: lastError,
             target: self,
-            refreshAction: #selector(refreshFromPopover(_:)),
-            openAction: #selector(openUsagePageFromPopover(_:)),
-            quitAction: #selector(quit),
-            languageAction: #selector(languageChanged(_:)),
-            themeAction: #selector(themeChanged(_:)),
             resetCreditsAction: #selector(showResetCreditsFromPopover(_:)),
             trainStyleIndex: trainStyleIndex,
             trainStartTime: trainStartTime,
@@ -3276,54 +3158,123 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
             trainClickAction: { [weak self] in
                 self?.cycleTrainStyle()
             },
-            animationSettingsAction: { [weak self] card, point in
-                self?.showAnimationSettings(from: card, at: point)
+            contextMenuProvider: { [weak self] in
+                self?.buildContextMenu() ?? NSMenu()
             },
             modelActivity: modelActivity,
             antigravity: lastAntigravity
         )
-        popover.contentSize = NSSize(width: 410, height: CodexPanelViewController.preferredHeight(for: lastAntigravity))
-    }
-
-    private func showAnimationSettings(from card: UsageCardView, at point: NSPoint) {
-        closeResetCreditsPopover()
-        if animationSettingsPopover.isShown {
-            animationSettingsPopover.performClose(nil)
-        }
-        animationSettingsNeedsPanelRefresh = false
-        configureAnimationSettingsPopover()
-        let anchorPoint = NSPoint(
-            x: max(14, min(card.bounds.width - 14, point.x)),
-            y: max(14, min(card.bounds.height - 14, point.y))
+        popover.contentSize = NSSize(
+            width: 410,
+            height: CodexPanelViewController.preferredHeight(for: lastAntigravity, modelActivity: modelActivity)
         )
-        let anchorRect = NSRect(origin: anchorPoint, size: NSSize(width: 1, height: 1))
-        let preferredEdge: NSRectEdge = point.y < card.bounds.midY ? .minY : .maxY
-        animationSettingsPopover.show(relativeTo: anchorRect, of: card, preferredEdge: preferredEdge)
     }
 
-    private func configureAnimationSettingsPopover() {
-        let controller = AnimationSettingsViewController(
-            trainStyleIndex: trainStyleIndex,
-            trainSegmentMask: trainSegmentMask,
-            onAnimationToggle: { [weak self] enabled in
-                self?.setAnimationEnabled(enabled)
-            },
-            onStyleChange: { [weak self] index in
-                self?.setAnimationStyle(index)
-            },
-            onSegmentToggle: { [weak self] index in
-                self?.toggleAnimationSegment(index)
-            }
-        )
-        animationSettingsPopover.contentViewController = controller
-        animationSettingsPopover.contentSize = controller.preferredContentSize
-    }
+    fileprivate func buildContextMenu() -> NSMenu {
+        let l = L10n.shared
+        let isChinese = l.effectiveCode.hasPrefix("zh")
+        let menu = NSMenu()
+        menu.autoenablesItems = false
 
-    private func closeAnimationSettingsPopover() {
-        animationSettingsNeedsPanelRefresh = false
-        if animationSettingsPopover.isShown {
-            animationSettingsPopover.performClose(nil)
+        let refreshItem = NSMenuItem(title: l.t("refresh"), action: #selector(refreshFromPopover(_:)), keyEquivalent: "")
+        refreshItem.target = self
+        menu.addItem(refreshItem)
+
+        let usageItem = NSMenuItem(title: l.t("usagePage"), action: #selector(openUsagePageFromPopover(_:)), keyEquivalent: "")
+        usageItem.target = self
+        menu.addItem(usageItem)
+
+        menu.addItem(.separator())
+
+        let themeMenu = NSMenu(title: isChinese ? "外观" : "Theme")
+        themeMenu.autoenablesItems = false
+        for mode in [CardThemeMode.system, .light, .dark] {
+            let item = NSMenuItem(title: mode.buttonTitle(), action: #selector(selectThemeFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = (mode == cardThemeMode) ? .on : .off
+            themeMenu.addItem(item)
         }
+        let themeRoot = NSMenuItem(title: isChinese ? "外观" : "Theme", action: nil, keyEquivalent: "")
+        themeRoot.submenu = themeMenu
+        menu.addItem(themeRoot)
+
+        let langMenu = NSMenu(title: l.t("language"))
+        langMenu.autoenablesItems = false
+        for option in l.languageMenuOptions() {
+            let item = NSMenuItem(title: l.displayLanguageTitle(option), action: #selector(selectLanguageFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = option.code
+            item.state = (option.code == l.selectedOptionCode) ? .on : .off
+            langMenu.addItem(item)
+        }
+        let langRoot = NSMenuItem(title: l.t("language"), action: nil, keyEquivalent: "")
+        langRoot.submenu = langMenu
+        menu.addItem(langRoot)
+
+        let animMenu = NSMenu(title: isChinese ? "动画" : "Animation")
+        animMenu.autoenablesItems = false
+        let animEnabled = trainSegmentMask != 0
+        let toggleAnim = NSMenuItem(
+            title: isChinese ? "展示动画" : "Show animation",
+            action: #selector(toggleAnimationFromMenu(_:)),
+            keyEquivalent: ""
+        )
+        toggleAnim.target = self
+        toggleAnim.state = animEnabled ? .on : .off
+        animMenu.addItem(toggleAnim)
+        animMenu.addItem(.separator())
+
+        let styleNames = isChinese
+            ? ["星际列车", "奇幻列车", "工具列车", "元素列车", "飞剑"]
+            : ["Space Train", "RPG Train", "Tool Train", "Elemental Train", "Flying Sword"]
+        for (index, name) in styleNames.enumerated() {
+            let item = NSMenuItem(title: name, action: #selector(selectAnimationStyleFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            item.state = (animEnabled && index == (trainStyleIndex % UsageCardView.styleCount)) ? .on : .off
+            animMenu.addItem(item)
+        }
+        animMenu.addItem(.separator())
+
+        for index in 0..<UsageCardView.maximumTrainSegmentCount {
+            let item = NSMenuItem(
+                title: isChinese ? "展示段 \(index + 1)" : "Segment \(index + 1)",
+                action: #selector(toggleAnimationSegmentFromMenu(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.tag = index
+            item.state = (trainSegmentMask & (1 << index)) != 0 ? .on : .off
+            item.isEnabled = animEnabled
+            animMenu.addItem(item)
+        }
+        let animRoot = NSMenuItem(title: isChinese ? "动画" : "Animation", action: nil, keyEquivalent: "")
+        animRoot.submenu = animMenu
+        menu.addItem(animRoot)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: l.t("quit"), action: #selector(quit), keyEquivalent: "")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        return menu
+    }
+
+    @objc private func toggleAnimationFromMenu(_ sender: NSMenuItem) {
+        setAnimationEnabled(trainSegmentMask == 0)
+    }
+
+    @objc private func selectAnimationStyleFromMenu(_ sender: NSMenuItem) {
+        if trainSegmentMask == 0 {
+            setAnimationEnabled(true)
+        }
+        setAnimationStyle(sender.tag)
+    }
+
+    @objc private func toggleAnimationSegmentFromMenu(_ sender: NSMenuItem) {
+        toggleAnimationSegment(sender.tag)
     }
 
     private func setAnimationEnabled(_ enabled: Bool) {
@@ -3338,7 +3289,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         }
         UserDefaults.standard.set(trainSegmentMask, forKey: Self.trainSegmentMaskKey)
         refreshVisibleTrainPresentation()
-        configureAnimationSettingsPopover()
     }
 
     private func setAnimationStyle(_ index: Int) {
@@ -3346,7 +3296,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         trainStyleIndex = index
         UserDefaults.standard.set(trainStyleIndex, forKey: Self.trainStyleIndexKey)
         refreshVisibleTrainPresentation()
-        configureAnimationSettingsPopover()
     }
 
     private func toggleAnimationSegment(_ index: Int) {
@@ -3356,7 +3305,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         let nextMask = Self.normalizedTrainSegmentMask(trainSegmentMask ^ (1 << index))
         guard nextMask != 0 else {
             NSSound.beep()
-            configureAnimationSettingsPopover()
             return
         }
         trainSegmentMask = nextMask
@@ -3364,7 +3312,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         UserDefaults.standard.set(trainSegmentMask, forKey: Self.trainSegmentMaskKey)
         UserDefaults.standard.set(lastNonzeroTrainSegmentMask, forKey: Self.lastTrainSegmentMaskKey)
         refreshVisibleTrainPresentation()
-        configureAnimationSettingsPopover()
     }
 
     private func refreshVisibleTrainPresentation() {
@@ -3379,53 +3326,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
     }
 
     private func cycleTrainStyle() {
-        closeAnimationSettingsPopover()
         closeResetCreditsPopover()
         trainStyleIndex = (trainStyleIndex + 1) % UsageCardView.styleCount
         UserDefaults.standard.set(trainStyleIndex, forKey: Self.trainStyleIndexKey)
         updatePopoverContent()
     }
 
-    @objc private func themeChanged(_ sender: Any?) {
-        closeAnimationSettingsPopover()
+    @objc private func selectThemeFromMenu(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = CardThemeMode(rawValue: raw) else { return }
         closeResetCreditsPopover()
-        cardThemeMode = cardThemeMode.next(systemUsesDark: systemUsesDarkAppearance())
+        cardThemeMode = mode
         cardThemeMode.save()
-        updatePopoverContent()
-    }
-
-    private func systemUsesDarkAppearance() -> Bool {
-        NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if popover.isShown {
+            updatePopoverContent()
+        }
     }
 
     @objc private func refreshFromPopover(_ sender: Any?) {
-        closeAnimationSettingsPopover()
         closeResetCreditsPopover()
         refreshData(forceAntigravity: true)
     }
 
     @objc private func openUsagePageFromPopover(_ sender: Any?) {
-        closeAnimationSettingsPopover()
         closeResetCreditsPopover()
         openUsagePage()
     }
 
     @objc private func showResetCreditsFromPopover(_ sender: Any?) {
-        closeAnimationSettingsPopover()
         guard let summary = lastSummary,
               (summary.resetCreditsAvailable ?? 0) > 0 else { return }
         resetCreditsDetailVisible = true
         updatePopoverContent()
     }
 
-    @objc private func languageChanged(_ sender: Any?) {
-        closeAnimationSettingsPopover()
+    @objc private func selectLanguageFromMenu(_ sender: NSMenuItem) {
+        guard let code = sender.representedObject as? String else { return }
         closeResetCreditsPopover()
-        guard let popup = sender as? NSPopUpButton,
-              let code = popup.selectedItem?.representedObject as? String else { return }
         L10n.shared.setSelectedCode(code)
         refreshStatusItemTitle()
-        updatePopoverContent()
+        if popover.isShown {
+            updatePopoverContent()
+        }
     }
 
     private func updateStatusButton(title: String) {
@@ -3612,8 +3554,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         }
         modelActivity = snapshot
         refreshActivityStatus()
-        if popover.isShown {
-            (popover.contentViewController as? CodexPanelViewController)?.updateModelActivity(snapshot)
+        if popover.isShown, let panel = popover.contentViewController as? CodexPanelViewController {
+            let newHeight = panel.updateModelActivity(snapshot)
+            let targetSize = NSSize(width: 410, height: newHeight)
+            if popover.contentSize != targetSize {
+                popover.contentSize = targetSize
+            }
         }
     }
 
@@ -3954,11 +3900,6 @@ private func renderReadmeSample(popoverURL: URL, statusBarURL: URL?) throws {
         summary: summary,
         errorText: nil,
         target: target,
-        refreshAction: action,
-        openAction: action,
-        quitAction: action,
-        languageAction: action,
-        themeAction: action,
         resetCreditsAction: action,
         trainStyleIndex: 0,
         trainStartTime: 0,
@@ -3967,11 +3908,10 @@ private func renderReadmeSample(popoverURL: URL, statusBarURL: URL?) throws {
         showResetCreditsDetail: true,
         dismissResetCredits: {},
         trainClickAction: {},
-        animationSettingsAction: { _, _ in },
         modelActivity: sampleActivity
     )
     let panel = controller.view
-    panel.frame = NSRect(x: 0, y: 0, width: 410, height: CodexPanelViewController.preferredHeight(for: nil))
+    panel.frame = NSRect(x: 0, y: 0, width: 410, height: CodexPanelViewController.preferredHeight(for: nil, modelActivity: sampleActivity))
     try writeReadmeSamplePNG(view: panel, to: popoverURL)
 
     if let statusBarURL {
@@ -4038,6 +3978,7 @@ if let liveIndex = CommandLine.arguments.firstIndex(of: "--render-live-popover")
         errorText = e.description
     }
     let agSnapshot = AntigravityUsageFetcher().runSync(cachedOnly: false, force: false)
+        ?? AntigravityUsageFetcher().runSync(cachedOnly: true, force: false)
     let activity = ModelActivityMonitor(
         home: AppDelegate.defaultCodexHome(),
         antigravityHome: AppDelegate.defaultAntigravityHome(),
@@ -4050,11 +3991,6 @@ if let liveIndex = CommandLine.arguments.firstIndex(of: "--render-live-popover")
         summary: summary,
         errorText: errorText,
         target: target,
-        refreshAction: action,
-        openAction: action,
-        quitAction: action,
-        languageAction: action,
-        themeAction: action,
         resetCreditsAction: action,
         trainStyleIndex: 0,
         trainStartTime: 0,
@@ -4063,12 +3999,11 @@ if let liveIndex = CommandLine.arguments.firstIndex(of: "--render-live-popover")
         showResetCreditsDetail: false,
         dismissResetCredits: {},
         trainClickAction: {},
-        animationSettingsAction: { _, _ in },
         modelActivity: activity,
         antigravity: agSnapshot
     )
     let panel = controller.view
-    panel.frame = NSRect(x: 0, y: 0, width: 410, height: CodexPanelViewController.preferredHeight(for: agSnapshot))
+    panel.frame = NSRect(x: 0, y: 0, width: 410, height: CodexPanelViewController.preferredHeight(for: agSnapshot, modelActivity: activity))
     do {
         try writeReadmeSamplePNG(view: panel, to: URL(fileURLWithPath: CommandLine.arguments[outIndex]))
         if let statusURL, let summary {

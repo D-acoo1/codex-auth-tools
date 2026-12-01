@@ -601,7 +601,7 @@ def test_installer(codex_bin: str, root: Path) -> None:
         check=False,
     )
     assert version.returncode == 0, (version.stdout, version.stderr)
-    assert version.stdout.strip() == "codex-ac 0.8.16"
+    assert version.stdout.strip() == "codex-ac 0.8.17"
     for name in ("antigravity_accounts.py", "antigravity_usage.py"):
         assert (prefix / "lib/codex-ac" / name).read_bytes() == (ROOT / "codex-auth/lib" / name).read_bytes()
 

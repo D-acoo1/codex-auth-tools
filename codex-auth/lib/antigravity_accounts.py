@@ -428,12 +428,18 @@ def run(args):
     directory = ac_home / "antigravity"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = directory / "account.lock"
+    lock_flag = fcntl.LOCK_SH if args.ag_action == "list" else fcntl.LOCK_EX
     try:
         with open(lock, "a", opener=lambda path, flags: os.open(path, flags, 0o600)) as handle:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise Error("另一个 ca ag 操作正在进行，请稍后重试。") from None
+            deadline = time.monotonic() + 3.0
+            while True:
+                try:
+                    fcntl.flock(handle, lock_flag | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise Error("另一个 ca ag 操作正在进行，请稍后重试。") from None
+                    time.sleep(0.05)
             Accounts(Keychain(), Runtime(), directory).run(
                 args.ag_action,
                 getattr(args, "alias", None),

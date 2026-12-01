@@ -2,56 +2,110 @@ import AppKit
 
 @MainActor
 final class ModelActivityView: NSView {
-    static let panelSpace: CGFloat = 120
+    static let rowStride: CGFloat = 34
+    static let chromeHeight: CGFloat = 40
+    static let defaultMaxVisibleRows = 12
+
+    static func preferredHeight(forRowCount count: Int, maxVisibleRows: Int = defaultMaxVisibleRows) -> CGFloat {
+        let slots = max(2, min(count, max(2, maxVisibleRows)))
+        return chromeHeight + CGFloat(slots) * rowStride
+    }
+
     private let scroll = NSScrollView()
     private final class Document: NSView { override var isFlipped: Bool { true } }
     private let content = Document()
     private let empty = NSTextField(labelWithString: "")
+    private var titleLabel: NSTextField?
     private var samplingHint: NSTextField?
+    private var footerLabel: NSTextField?
     private var rowViews: [String: Row] = [:]
+    private var orderedModels: [String] = []
     private var lastSnapshot: ModelActivitySnapshot?
+    private var maxVisibleRows: Int
     private let chinese = L10n.shared.effectiveCode.hasPrefix("zh")
     private let primary: NSColor
     private let secondary: NSColor
     private let light: Bool
 
-    init(frame: NSRect, primary: NSColor, secondary: NSColor, light: Bool) {
+    init(frame: NSRect, primary: NSColor, secondary: NSColor, light: Bool, maxVisibleRows: Int = defaultMaxVisibleRows) {
         self.primary = primary; self.secondary = secondary; self.light = light
+        self.maxVisibleRows = max(2, maxVisibleRows)
         super.init(frame: frame)
-        addSubview(field(chinese ? "本机模型 TPS" : "Local model TPS", frame: NSRect(x: 0, y: 89, width: 170, height: 16), weight: .semibold))
-        let hint = field(chinese ? "近1分钟平均" : "1-minute average", frame: NSRect(x: 180, y: 89, width: bounds.width - 180, height: 16), color: secondary, alignment: .right)
+        let title = field(chinese ? "本机模型 TPS" : "Local model TPS", frame: .zero, weight: .semibold)
+        addSubview(title)
+        titleLabel = title
+        let hint = field(chinese ? "近1分钟平均" : "1-minute average", frame: .zero, color: secondary, alignment: .right)
         addSubview(hint)
         samplingHint = hint
-        scroll.frame = NSRect(x: 0, y: 19, width: bounds.width, height: 68)
         scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
+        scroll.hasVerticalScroller = false
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
         scroll.horizontalScrollElasticity = .none
         scroll.documentView = content
         addSubview(scroll)
-        empty.frame = NSRect(x: 0, y: 38, width: bounds.width, height: 24)
         empty.font = .systemFont(ofSize: 11)
         empty.textColor = secondary
         empty.alignment = .center
         addSubview(empty)
-        addSubview(field(chinese ? "TPS = 每秒输出 token 数" : "TPS = output tokens per second", frame: NSRect(x: 0, y: 2, width: bounds.width, height: 14), size: 9, color: secondary))
+        let footer = field(chinese ? "TPS = 每秒输出 token 数" : "TPS = output tokens per second", frame: .zero, size: 9, color: secondary)
+        addSubview(footer)
+        footerLabel = footer
+        needsLayout = true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func update(_ snapshot: ModelActivitySnapshot) {
-        guard snapshot != lastSnapshot else { return }
+    override func layout() {
+        super.layout()
+        let listHeight = max(Self.rowStride * 2, bounds.height - Self.chromeHeight)
+        titleLabel?.frame = NSRect(x: 0, y: bounds.height - 19, width: 170, height: 16)
+        samplingHint?.frame = NSRect(x: 180, y: bounds.height - 19, width: max(0, bounds.width - 180), height: 16)
+        scroll.frame = NSRect(x: 0, y: 19, width: bounds.width, height: listHeight)
+        empty.frame = NSRect(x: 0, y: 19 + floor((listHeight - 24) / 2), width: bounds.width, height: 24)
+        footerLabel?.frame = NSRect(x: 0, y: 2, width: bounds.width, height: 14)
+
+        let needsScroll = orderedModels.count > maxVisibleRows
+        if scroll.hasVerticalScroller != needsScroll {
+            scroll.hasVerticalScroller = needsScroll
+        }
+        content.frame = NSRect(x: 0, y: 0, width: scroll.bounds.width, height: max(listHeight, CGFloat(orderedModels.count) * Self.rowStride))
+        for (index, model) in orderedModels.enumerated() {
+            guard let row = rowViews[model] else { continue }
+            row.reservesScrollerInset = needsScroll
+            row.frame = NSRect(x: 0, y: CGFloat(index) * Self.rowStride, width: content.bounds.width, height: 32)
+        }
+        if !needsScroll && scroll.contentView.bounds.origin != .zero {
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+
+    func update(_ snapshot: ModelActivitySnapshot, maxVisibleRows: Int? = nil) {
+        var limitChanged = false
+        if let maxVisibleRows {
+            let clamped = max(2, maxVisibleRows)
+            if clamped != self.maxVisibleRows {
+                self.maxVisibleRows = clamped
+                limitChanged = true
+            }
+        }
+        if snapshot == lastSnapshot {
+            if limitChanged {
+                needsLayout = true
+                layoutSubtreeIfNeeded()
+            }
+            return
+        }
         lastSnapshot = snapshot
         samplingHint?.stringValue = snapshot.availability == .unavailable
             ? (chinese ? "发现受限" : "Discovery unavailable") : (chinese ? "近1分钟平均" : "1-minute average")
-        let models = Set(snapshot.rows.map(\.model))
+        orderedModels = snapshot.rows.map(\.model)
+        let models = Set(orderedModels)
         for model in Array(rowViews.keys) where !models.contains(model) { rowViews.removeValue(forKey: model)?.removeFromSuperview() }
-        content.frame = NSRect(x: 0, y: 0, width: scroll.bounds.width, height: max(68, CGFloat(snapshot.rows.count * 34)))
-        for (index, data) in snapshot.rows.enumerated() {
+        for data in snapshot.rows {
             let row = rowViews[data.model] ?? Row(primary: primary, secondary: secondary, light: light)
             if row.superview == nil { content.addSubview(row); rowViews[data.model] = row }
-            row.frame = NSRect(x: 0, y: CGFloat(index * 34), width: content.bounds.width, height: 32)
             row.update(data, chinese: chinese)
         }
         empty.isHidden = !snapshot.rows.isEmpty
@@ -61,6 +115,8 @@ final class ModelActivityView: NSView {
         case .unavailable: empty.stringValue = chinese ? "暂时无法读取本机活动" : "Local activity is unavailable"
         case .ready: empty.stringValue = chinese ? "当前没有活动模型" : "No active models"
         }
+        needsLayout = true
+        layoutSubtreeIfNeeded()
     }
 
     private func field(_ text: String, frame: NSRect, size: CGFloat = 11, weight: NSFont.Weight = .regular, color: NSColor? = nil, alignment: NSTextAlignment = .left) -> NSTextField {
@@ -77,6 +133,9 @@ final class ModelActivityView: NSView {
         let output = NSTextField(labelWithString: "")
         let secondary: NSColor
         let outputTint: NSColor
+        var reservesScrollerInset = false {
+            didSet { if oldValue != reservesScrollerInset { needsLayout = true } }
+        }
 
         init(primary: NSColor, secondary: NSColor, light: Bool) {
             self.secondary = secondary
@@ -96,7 +155,7 @@ final class ModelActivityView: NSView {
 
         override func layout() {
             super.layout()
-            let width = bounds.width - 20 // Keep values clear of the overlay scroller.
+            let width = max(0, bounds.width - (reservesScrollerInset ? 14 : 0))
             name.frame = NSRect(x: 0, y: 17, width: width * 0.55, height: 14)
             status.frame = NSRect(x: width * 0.55, y: 17, width: width * 0.45, height: 14)
             input.frame = NSRect(x: 0, y: 0, width: width * 0.42, height: 16)

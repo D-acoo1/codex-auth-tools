@@ -66,28 +66,52 @@ let samples = (0..<8).map { index in
 }
 for mode in [CardThemeMode.dark, .light] {
     try checkNativePopoverCorners(mode)
+    let menuProviderDelegate = AppDelegate()
+    defer { menuProviderDelegate.removeReadmeSampleStatusItem() }
     let controller = CodexPanelViewController(summary: try readmeSampleSummary(), errorText: nil,
-        target: sampleTarget, refreshAction: sampleAction, openAction: sampleAction, quitAction: sampleAction,
-        languageAction: sampleAction, themeAction: sampleAction, resetCreditsAction: sampleAction,
+        target: sampleTarget, resetCreditsAction: sampleAction,
         trainStyleIndex: 0, trainStartTime: 0, themeMode: mode, trainSegmentMask: 0,
-        showResetCreditsDetail: true, dismissResetCredits: {}, trainClickAction: {}, animationSettingsAction: { _, _ in },
-        modelActivity: ModelActivitySnapshot(availability: .ready, rows: samples))
+        showResetCreditsDetail: true, dismissResetCredits: {}, trainClickAction: {},
+        contextMenuProvider: { menuProviderDelegate.buildContextMenu() },
+        modelActivity: ModelActivitySnapshot(availability: .ready, rows: samples),
+        maxVisibleRows: 12)
     let root = controller.view
     root.layoutSubtreeIfNeeded()
-    check(root.bounds.height == 354, "single-provider panel has compact height without duplicate text rows")
+    check(root.bounds.height == 488, "panel expands automatically to display all eight active models without footer button rows")
     let activity = root.subviews.first { $0 is ModelActivityView }!
     let card = root.subviews.first { $0 is UsageCardView }!
     let bubble = root.subviews.first { $0 is ResetCreditsBubbleView }!
-    let resetBtn = allViews(card).compactMap { $0 as? NSButton }.first { !$0.isHidden }
-    check(resetBtn != nil && resetBtn!.attributedTitle.string.contains("2"), "reset-credits button lives directly inside the top card")
+    let nonOverlayButtons = allViews(root).compactMap { $0 as? NSButton }.filter { !($0 is ResetCreditsDismissOverlayView) && !$0.isHidden }
+    check(nonOverlayButtons.count == 1 && nonOverlayButtons[0].attributedTitle.string.contains("2"),
+        "popover hides footer action/theme/language buttons and keeps only the inline reset-credits trigger")
+    let ctxMenu = root.menu(for: NSEvent())!
+    let ctxTitles = ctxMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
+    check(ctxTitles.contains(L10n.shared.t("refresh"))
+        && ctxTitles.contains(L10n.shared.t("usagePage"))
+        && ctxTitles.contains(chinese ? "外观" : "Theme")
+        && ctxTitles.contains(L10n.shared.t("language"))
+        && ctxTitles.contains(chinese ? "动画" : "Animation")
+        && ctxTitles.contains(L10n.shared.t("quit")),
+        "right-click context menu provides refresh, usage page, theme, language, animation, and quit")
+    let themeSub = ctxMenu.items.first { $0.title == (chinese ? "外观" : "Theme") }?.submenu
+    let langSub = ctxMenu.items.first { $0.title == L10n.shared.t("language") }?.submenu
+    let animSub = ctxMenu.items.first { $0.title == (chinese ? "动画" : "Animation") }?.submenu
+    check(themeSub?.items.count == 3 && langSub?.items.count == 41 && animSub != nil && animSub!.items.count >= 11,
+        "right-click submenus expose all 3 theme modes, Automatic + 40 languages, and animation controls")
     let rowIdentities = allViews(activity).filter { $0 is NSTextField }.map(ObjectIdentifier.init)
     let scroll = allViews(activity).compactMap { $0 as? NSScrollView }.first!
     check(scroll.documentView!.isFlipped, "model list starts at the first model")
-    check(scroll.documentView!.frame.height == 272, "all models are scrollable, not capped to two")
+    check(!scroll.hasVerticalScroller && scroll.bounds.height == 272 && scroll.documentView!.frame.height == 272,
+        "all eight models fit inside the expanded list with no scrollbar required")
     check(scroll.documentView!.subviews.count == 8, "eight rows retained")
-    check(bubble.frame.minY >= 130 && bubble.frame.maxY <= root.bounds.height - 8 && activity.frame.maxY <= 190, "coupon bubble stays inside panel bounds")
+    check(scroll.documentView!.subviews.allSatisfy { $0.frame.maxY <= scroll.bounds.height },
+        "every active model row is fully visible without manual scrolling")
+    check(bubble.frame.minY > activity.frame.maxY && bubble.frame.maxY <= root.bounds.height - 6 && activity.frame.maxY < card.frame.minY,
+        "coupon bubble stays anchored inside panel bounds above expanded activity section")
     let labels = allViews(activity).compactMap { $0 as? NSTextField }
     let tps = labels.first { $0.stringValue == "≈ 123 TPS" }!
+    check(abs(tps.convert(tps.bounds, to: activity).maxX - activity.bounds.width) < 1.0,
+        "non-scrolling rows align flush right with the section header without dead scroller padding")
     let input = labels.first { $0.stringValue == (chinese ? "输入 24.0k tok [2/3]" : "Input 24.0k tok [2/3]") }!
     check(tps.font!.pointSize == 13 && tps.font!.pointSize > input.font!.pointSize, "TPS is the primary readout, not the input amount")
     check(tps.alignment == .right && input.alignment == .left, "primary and secondary values have stable alignment")
@@ -114,12 +138,27 @@ for mode in [CardThemeMode.dark, .light] {
     check(rowIdentities == allViews(activity).filter { $0 is NSTextField }.map(ObjectIdentifier.init), "changed values do not recreate row labels")
     check(root.subviews.contains { $0 === card } && root.subviews.contains { $0 === bubble }, "updating TPS preserves card animation and open bubble")
     try writeReadmeSamplePNG(view: root, to: output.appendingPathComponent("subagents-\(mode.rawValue).png"))
-    scroll.documentView!.scroll(NSPoint(x: 0, y: 206))
-    try writeReadmeSamplePNG(view: root, to: output.appendingPathComponent("scrolled-\(mode.rawValue).png"))
+
+    let cappedController = CodexPanelViewController(summary: try readmeSampleSummary(), errorText: nil,
+        target: sampleTarget, resetCreditsAction: sampleAction,
+        trainStyleIndex: 0, trainStartTime: 0, themeMode: mode, trainSegmentMask: 0,
+        showResetCreditsDetail: false, dismissResetCredits: {}, trainClickAction: {},
+        modelActivity: ModelActivitySnapshot(availability: .ready, rows: samples),
+        maxVisibleRows: 4)
+    let cappedRoot = cappedController.view
+    cappedRoot.layoutSubtreeIfNeeded()
+    let cappedScroll = allViews(cappedRoot).compactMap { $0 as? NSScrollView }.first!
+    check(cappedRoot.bounds.height == 352 && cappedScroll.hasVerticalScroller && cappedScroll.bounds.height == 136 && cappedScroll.documentView!.frame.height == 272,
+        "exceeding screen-safe row cap falls back to bounded vertical scrolling")
+    cappedScroll.documentView!.scroll(NSPoint(x: 0, y: 136))
+    try writeReadmeSamplePNG(view: cappedRoot, to: output.appendingPathComponent("scrolled-\(mode.rawValue).png"))
+
     for availability in [ModelActivitySnapshot.Availability.starting, .ready, .unavailable] {
         controller.updateModelActivity(ModelActivitySnapshot(availability: availability))
+        root.layoutSubtreeIfNeeded()
+        check(root.bounds.height == 284, "empty/loading/error collapses back to the compact two-row baseline height")
         check(allViews(activity).compactMap { $0 as? NSScrollView }.first!.isHidden, "empty/loading/error have no stale rows")
-        check(root.subviews.contains { $0 === bubble }, "empty state preserves the bubble")
+        check(root.subviews.contains { $0 === bubble } && bubble.frame.maxY <= root.bounds.height - 6, "height shrink preserves and repositions the open bubble")
         try writeReadmeSamplePNG(view: root, to: output.appendingPathComponent("\(availability.rawValue)-\(mode.rawValue).png"))
     }
     controller.updateModelActivity(ModelActivitySnapshot(availability: .ready, rows: [
@@ -404,11 +443,6 @@ for mode in [CardThemeMode.dark, .light] {
         summary: try readmeSampleSummary(),
         errorText: nil,
         target: sampleTarget,
-        refreshAction: sampleAction,
-        openAction: sampleAction,
-        quitAction: sampleAction,
-        languageAction: sampleAction,
-        themeAction: sampleAction,
         resetCreditsAction: sampleAction,
         trainStyleIndex: 0,
         trainStartTime: 0,
@@ -417,15 +451,17 @@ for mode in [CardThemeMode.dark, .light] {
         showResetCreditsDetail: true,
         dismissResetCredits: {},
         trainClickAction: {},
-        animationSettingsAction: { _, _ in },
         modelActivity: ModelActivitySnapshot(availability: .ready, rows: mixedVendorRows, overallTPS: 38.6),
         antigravity: parsedAG
     )
     let root = agController.view
     root.layoutSubtreeIfNeeded()
-    check(root.bounds.height == 482, "dual-provider top card fits active Codex + active Antigravity cleanly")
+    check(root.bounds.height == 446, "dual-provider panel expands to show all three cross-vendor models without footer buttons")
     let card = root.subviews.first { $0 is UsageCardView } as! UsageCardView
     let activity = root.subviews.first { $0 is ModelActivityView }!
+    let agScroll = allViews(activity).compactMap { $0 as? NSScrollView }.first!
+    check(!agScroll.hasVerticalScroller && agScroll.documentView!.subviews.allSatisfy { $0.frame.maxY <= agScroll.bounds.height },
+        "all three cross-vendor model rows are completely visible with no scrollbar")
     let bubble = root.subviews.first { $0 is ResetCreditsBubbleView }!
     check(activity.frame.maxY < card.frame.minY, "ModelActivityView sits cleanly below unified UsageCardView")
     check(bubble.frame.minY > activity.frame.maxY && bubble.frame.maxY < root.bounds.height, "reset-credits bubble opens cleanly without colliding with ModelActivityView")

@@ -587,6 +587,21 @@ class RuntimeTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("别名不合法", result.stderr)
 
+    def test_shared_lock_allows_concurrent_list_while_exclusive_lock_blocks_switch(self):
+        with tempfile.TemporaryDirectory() as home:
+            lock_dir = Path(home) / "antigravity"
+            lock_dir.mkdir(parents=True)
+            lock_file = lock_dir / "account.lock"
+            with open(lock_file, "a") as reader_handle:
+                ag.fcntl.flock(reader_handle, ag.fcntl.LOCK_SH | ag.fcntl.LOCK_NB)
+                args = Mock(ag_action="list", alias=None, cached=True, refresh=False, json=True, active_only=True)
+                with patch.dict(os.environ, {"CODEX_AC_HOME": home}), \
+                        patch.object(ag, "Keychain", return_value=Mock()), \
+                        patch.object(ag, "Runtime", return_value=Mock()), \
+                        patch.object(ag.Accounts, "run") as run_accounts:
+                    ag.run(args)
+                run_accounts.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

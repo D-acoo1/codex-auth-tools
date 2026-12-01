@@ -45,16 +45,14 @@ These `backend-api/wham` URLs are current implementation details without a stabl
 - The top quota card displays only the active account for each configured provider: Codex (`5h`, `7d`, `Credits`, reset countdown/time, and clickable reset-credit count) and, when present on the Mac, the active Antigravity account (`5h`, `7d`, and `Credits` across its model pools). Saved inactive accounts are intentionally omitted from the widget and listed via `ca ll` / `ca ag ll`. Clicking **Refresh** refreshes both active accounts.
 - Clicking the reset-credit count inside the top card opens a centered bubble with up to five rows. Each row shows only the expiration in the Mac's current time zone as `M.d HH:mm`; clicking elsewhere dismisses the bubble.
 - For API or relay accounts, the top card shows remaining balance or quota, today's cost, total cost, today's tokens, total tokens, and provider/base URL.
-- Refresh and usage-page buttons do not close the popover.
+- Action and appearance controls (**Refresh**, **Usage**, **Theme**, **Language**, **Animation**, and **Quit**) are hidden from the main popover and exposed in a unified native context menu when right-clicking (or Control-clicking) either the menu-bar item or anywhere inside the popover. Selecting **Refresh**, **Theme**, **Language**, or **Animation** while the popover is open updates it in place without closing it.
 - Clicking outside the popover closes it.
 - Quota/service-side token consumption totals are shown only for API relay accounts when the relay usage endpoint provides them; the local activity section is separate response metadata, not billing totals.
 - Membership expiration is intentionally not shown because the current usage endpoint does not expose a reliable field for it.
 - The UI follows the first supported macOS preferred language by default.
-- The popover language picker supports Automatic/System plus 40 manual languages.
+- The context-menu language submenu supports Automatic/System plus 40 manual languages.
 - `CODEX_BALANCE_LANG=<code>` can override the language for one process, which is useful for black-box checks.
-- Animation is disabled by default only when no prior preference exists; upgrades preserve the existing animation mask.
-- Segment buttons are not shown in the main popover. Right-clicking the quota card opens animation settings with the visibility switch, style picker, and segment selectors 1–5.
-- Animation settings stay open during multi-selection and close when clicking outside. Re-enabling animation restores the last non-empty segment selection.
+- Animation is disabled by default only when no prior preference exists; upgrades preserve the existing animation mask. Re-enabling animation from the context menu restores the last non-empty segment selection.
 
 ## Task traffic lights
 
@@ -84,7 +82,7 @@ The menu bar adds only a whole number and uppercase unit, such as **`86 TPS`**, 
 
 Activity updates refresh the readout even if quotas and lights are unchanged; a change from live to held updates the color even when the rounded digits stay the same. Quota errors remain visible in the popover while the independent local TPS continues updating. When no fresh rate is available, only the menu bar can briefly retain the last displayed number in the secondary text color. All tasks that contributed to it must still be open on the same turn and model. The five-second deadline starts on the first gap, never on a redraw or another wait event. A fresh measurement takes priority; task completion, replacement, or loss of monitoring clears the held reading immediately. Without a live or held reading the menu shows `— TPS`, not zero. Only currently generating tasks contribute to either readout; tools, approval waits, quiet/unknown tasks, completed tasks and orphan logs are excluded. The existing subscription and API/relay status formats, task lights, click-to-open behavior, and popover remain intact. The display uses a cancellable one-shot deadline, not another polling timer. It adds no request, helper, hook or persisted telemetry.
 
-The popover groups observed local Codex (`CODEX_HOME`) and Antigravity (`~/.gemini/antigravity`) sessions by model in a single vendor-neutral list, including subagents. Each model's primary readout uses an explicit TPS unit, such as **`≈ 86 TPS`**; the input-token amount is secondary. TPS means output tokens per second. Two rows fit in the fixed-height area; additional models scroll rather than being omitted. Value updates reuse the existing rows and preserve the quota card, optional animation, reset-credit bubble, and footer controls.
+The popover groups observed local Codex (`CODEX_HOME`) and Antigravity (`~/.gemini/antigravity`) sessions by model in a single vendor-neutral list, including subagents. Each model's primary readout uses an explicit TPS unit, such as **`≈ 86 TPS`**; the input-token amount is secondary. TPS means output tokens per second. The popover expands automatically to show all active models without manual scrolling, keeping a compact two-row baseline when fewer models are active and falling back to an overlay scroller only when the list approaches the screen height limit. Value updates reuse the existing rows and preserve the quota card, optional animation, and reset-credit bubble.
 
 | Display | Meaning |
 | --- | --- |

@@ -67,7 +67,7 @@ It is **not** a team credential vault, a cloud account-sync service, or a replac
 - groups local Codex and Antigravity activity by model in a single vendor-neutral list, with input-token amounts and a stable 1-minute average output TPS;
 - follows account switches made by `ca` or `ca ag` on the next refresh;
 - supports Automatic/System plus 40 selectable UI languages;
-- keeps animation off by default for new installations and exposes optional styles/segments through the quota-card context menu.
+- keeps the popover focused on quota and model activity, exposing Refresh, Usage Page, Theme, Language, Animation, and Quit in the right-click context menu on both the menu-bar item and the popover.
 
 #### Task traffic lights
 
@@ -114,7 +114,7 @@ Current English popover layout:
 
 <img src="assets/popover-sample-en.png" alt="Current Codex Balance English popover rendered from the production AppKit view with a two-row reset-credit expiration bubble" width="410">
 
-These images are rendered directly from the production AppKit views with synthetic account and model-activity data. They show the current animation-off layout, including an unlimited 5-hour window, weekly quota, two reset credits with local expiration dates and times, local model activity, theme and language controls, and the three action buttons; they contain no real account information. Model names and rates are illustrative, not benchmark results.
+These images are rendered directly from the production AppKit views with synthetic account and model-activity data. They show the current animation-off layout, including an unlimited 5-hour window, weekly quota, two reset credits with local expiration dates and times, and local model activity (action, theme, language, and animation options live in the right-click menu); they contain no real account information. Model names and rates are illustrative, not benchmark results.
 
 ## Install from a release package
 
@@ -351,7 +351,7 @@ Codex 会把当前登录状态保存在本机，但多账号或 API 中转用户
 - 按模型在统一列表中汇总本机 Codex 与 Antigravity 活动，显示输入 token 数及近1分钟平均输出 TPS；
 - `ca` 或 `ca ag` 切换账号后，下一次刷新自动跟随；
 - 支持“自动/系统”和 40 种手动界面语言；
-- 新安装默认关闭动画，通过额度卡片右键菜单选择动画样式和展示段。
+- 弹出面板只保留纯额度与模型 TPS 信息，刷新、用量页面、外观、语言、动画与退出统一收进状态栏控件和面板的右键菜单。
 
 #### 任务红绿灯
 
@@ -398,7 +398,7 @@ Codex 会把当前登录状态保存在本机，但多账号或 API 中转用户
 
 <img src="assets/popover-sample-zh-Hans.png" alt="由生产 AppKit 界面直接渲染的 Codex Balance 简体中文面板，显示两行重置券到期日期与时间气泡" width="410">
 
-这些图片由生产 AppKit 界面直接使用伪造账号和模型活动数据渲染，展示当前默认关闭动画时的真实布局，包括无限 5 小时窗口、周额度、两张重置券及其本机到期日期和时间、本机模型活动、主题与语言控件和三个操作按钮；不包含真实账号信息。模型名与速率仅为示意，不是测速结果。
+这些图片由生产 AppKit 界面直接使用伪造账号和模型活动数据渲染，展示当前默认关闭动画时的真实布局，包括无限 5 小时窗口、周额度、两张重置券及其本机到期日期和时间与本机模型活动（刷新、用量页面、外观、语言、动画与退出位于右键菜单）；不包含真实账号信息。模型名与速率仅为示意，不是测速结果。
 
 ## 安装
 
