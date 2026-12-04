@@ -2864,6 +2864,18 @@ final class CodexPanelViewController: NSViewController {
     }
 }
 
+struct StatusBarElements: OptionSet, Equatable, Sendable {
+    let rawValue: Int
+
+    static let codexQuota  = StatusBarElements(rawValue: 1 << 0)
+    static let geminiQuota = StatusBarElements(rawValue: 1 << 1)
+    static let claudeQuota = StatusBarElements(rawValue: 1 << 2)
+    static let taskLights  = StatusBarElements(rawValue: 1 << 3)
+    static let modelTPS    = StatusBarElements(rawValue: 1 << 4)
+
+    static let all: StatusBarElements = [.codexQuota, .geminiQuota, .claudeQuota, .taskLights, .modelTPS]
+}
+
 @preconcurrency @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @unchecked Sendable {
     fileprivate struct TaskLightState: Equatable {
@@ -2897,6 +2909,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
     private static let trainSegmentMaskKey = "CodexBalance.trainSegmentMask"
     private static let lastTrainSegmentMaskKey = "CodexBalance.lastNonzeroTrainSegmentMask"
     private static let legacyTrainSegmentCountKey = "CodexBalance.trainSegmentCount"
+    fileprivate static let statusBarElementsKey = "CodexBalance.statusBarElements"
+
+    fileprivate static func normalizedStatusBarElements(_ raw: Int) -> StatusBarElements {
+        let clean = StatusBarElements(rawValue: raw & StatusBarElements.all.rawValue)
+        return clean.isEmpty ? .all : clean
+    }
+
+    fileprivate static func storedStatusBarElements() -> StatusBarElements {
+        guard UserDefaults.standard.object(forKey: statusBarElementsKey) != nil else { return .all }
+        return normalizedStatusBarElements(UserDefaults.standard.integer(forKey: statusBarElementsKey))
+    }
 
     private static func storedTrainStyleIndex() -> Int {
         let value = UserDefaults.standard.integer(forKey: trainStyleIndexKey)
@@ -2949,6 +2972,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
     private var trainStyleIndex = AppDelegate.storedTrainStyleIndex()
     private var trainSegmentMask = AppDelegate.storedTrainSegmentMask()
     private var lastNonzeroTrainSegmentMask = AppDelegate.storedLastNonzeroTrainSegmentMask()
+    private var statusBarElements = AppDelegate.storedStatusBarElements()
     private var cardThemeMode = CardThemeMode.stored
     private var resetCreditsDetailVisible = false
     private let trainStartTime = Date.timeIntervalSinceReferenceDate
@@ -3186,6 +3210,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
 
         menu.addItem(.separator())
 
+        let barTitle = isChinese ? "状态栏展示" : "Menu Bar"
+        let barMenu = NSMenu(title: barTitle)
+        barMenu.autoenablesItems = false
+        let barQuotaItems: [(String, StatusBarElements)] = [
+            (isChinese ? "Codex 额度" : "Codex Quota", .codexQuota),
+            (isChinese ? "Gemini 额度" : "Gemini Quota", .geminiQuota),
+            (isChinese ? "Claude/GPT 额度" : "Claude/GPT Quota", .claudeQuota)
+        ]
+        for (title, element) in barQuotaItems {
+            let item = NSMenuItem(title: title, action: #selector(toggleStatusBarElementFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = element.rawValue
+            item.state = statusBarElements.contains(element) ? .on : .off
+            barMenu.addItem(item)
+        }
+        barMenu.addItem(.separator())
+        let barActivityItems: [(String, StatusBarElements)] = [
+            (isChinese ? "任务状态灯" : "Task Lights", .taskLights),
+            (isChinese ? "实时 TPS" : "Live TPS", .modelTPS)
+        ]
+        for (title, element) in barActivityItems {
+            let item = NSMenuItem(title: title, action: #selector(toggleStatusBarElementFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = element.rawValue
+            item.state = statusBarElements.contains(element) ? .on : .off
+            barMenu.addItem(item)
+        }
+        let barRoot = NSMenuItem(title: barTitle, action: nil, keyEquivalent: "")
+        barRoot.submenu = barMenu
+        menu.addItem(barRoot)
+
         let themeMenu = NSMenu(title: isChinese ? "外观" : "Theme")
         themeMenu.autoenablesItems = false
         for mode in [CardThemeMode.system, .light, .dark] {
@@ -3260,6 +3315,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         menu.addItem(quitItem)
 
         return menu
+    }
+
+    @objc fileprivate func toggleStatusBarElementFromMenu(_ sender: NSMenuItem) {
+        let bit = StatusBarElements(rawValue: sender.tag & StatusBarElements.all.rawValue)
+        guard !bit.isEmpty else { return }
+        let next = statusBarElements.symmetricDifference(bit)
+        guard !next.isEmpty else {
+            NSSound.beep()
+            return
+        }
+        statusBarElements = next
+        UserDefaults.standard.set(statusBarElements.rawValue, forKey: Self.statusBarElementsKey)
+        refreshStatusItemTitle()
     }
 
     @objc private func toggleAnimationFromMenu(_ sender: NSMenuItem) {
@@ -3387,8 +3455,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
     fileprivate func readmeSampleStatusButton(
         for summary: CodexUsageSummary,
         activity: ModelActivitySnapshot,
-        antigravity: AntigravityQuotaSnapshot? = nil
+        antigravity: AntigravityQuotaSnapshot? = nil,
+        elements: StatusBarElements = .all
     ) -> NSStatusBarButton? {
+        statusBarElements = elements
         lastSummary = summary
         lastAntigravity = antigravity
         lastError = nil
@@ -3402,26 +3472,87 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         NSStatusBar.system.removeStatusItem(statusItem)
     }
 
+    private var statusQuotaWarningColor: NSColor {
+        NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor(calibratedRed: 1.00, green: 0.45, blue: 0.36, alpha: 1)
+                : NSColor(calibratedRed: 0.78, green: 0.16, blue: 0.12, alpha: 1)
+        }
+    }
+
+    private func appendAntigravityStatusSegments(
+        _ segments: [AntigravityStatusSegment],
+        leadingSeparator: String,
+        font: NSFont,
+        to result: NSMutableAttributedString
+    ) {
+        guard !segments.isEmpty else { return }
+        let normalAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
+        let sepAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.secondaryLabelColor]
+        let warnAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: statusQuotaWarningColor]
+        if !leadingSeparator.isEmpty {
+            result.append(NSAttributedString(string: leadingSeparator, attributes: sepAttrs))
+        }
+        for (idx, seg) in segments.enumerated() {
+            if idx > 0 {
+                result.append(NSAttributedString(string: "/", attributes: sepAttrs))
+            }
+            result.append(NSAttributedString(string: seg.text, attributes: seg.isExhausted ? warnAttrs : normalAttrs))
+        }
+    }
+
+    private func visibleAntigravityStatusSegments() -> [AntigravityStatusSegment] {
+        (lastAntigravity?.statusBarSegments ?? []).filter { seg in
+            switch seg.kind {
+            case .gemini: return statusBarElements.contains(.geminiQuota)
+            case .claude, .other: return statusBarElements.contains(.claudeQuota)
+            }
+        }
+    }
+
     private func statusAttributedTitle(from title: String) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let bodyFont = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
-        let attrs: [NSAttributedString.Key: Any] = [.font: bodyFont, .foregroundColor: NSColor.labelColor]
+        let codexDepleted: Bool = {
+            guard let s = lastSummary, !s.isAPIAccount else { return false }
+            let fiveZero = !s.primaryUnlimited && s.primaryRemaining == 0
+            let weekZero = s.secondaryRemaining == 0
+            return !s.allowed || s.limitReached || fiveZero || weekZero
+        }()
+        let codexAttrs: [NSAttributedString.Key: Any] = [
+            .font: bodyFont,
+            .foregroundColor: codexDepleted ? statusQuotaWarningColor : NSColor.labelColor
+        ]
+        let showCodex = statusBarElements.contains(.codexQuota)
+        let showAG = statusBarElements.contains(.geminiQuota) || statusBarElements.contains(.claudeQuota)
+        let agSegments = visibleAntigravityStatusSegments()
 
-        appendSymbol("week", to: result)
-        let codexWeekly = weeklyStatusValue(from: title)
-        let quotaText: String
-        if let agWeekly = lastAntigravity?.bottleneckWeeklyText {
-            if lastSummary == nil && codexWeekly == "?" {
-                quotaText = agWeekly
+        if showCodex {
+            appendSymbol("week", to: result)
+            let codexWeekly = weeklyStatusValue(from: title)
+            if !agSegments.isEmpty, lastSummary == nil, codexWeekly == "?" {
+                result.append(NSAttributedString(string: " ", attributes: [.font: bodyFont, .foregroundColor: NSColor.labelColor]))
+                appendAntigravityStatusSegments(agSegments, leadingSeparator: "", font: bodyFont, to: result)
             } else {
-                quotaText = "\(codexWeekly) · \(agWeekly)"
+                result.append(NSAttributedString(string: " \(codexWeekly)", attributes: codexAttrs))
+                appendAntigravityStatusSegments(agSegments, leadingSeparator: " · ", font: bodyFont, to: result)
             }
-        } else {
-            quotaText = codexWeekly
+        } else if showAG {
+            appendSymbol("week", to: result)
+            if !agSegments.isEmpty {
+                result.append(NSAttributedString(string: " ", attributes: [.font: bodyFont, .foregroundColor: NSColor.labelColor]))
+                appendAntigravityStatusSegments(agSegments, leadingSeparator: "", font: bodyFont, to: result)
+            } else {
+                let placeholder = (lastAntigravity == nil && antigravityRefreshInFlight) ? "…" : "—"
+                result.append(NSAttributedString(string: " \(placeholder)", attributes: [.font: bodyFont, .foregroundColor: NSColor.secondaryLabelColor]))
+            }
         }
-        result.append(NSAttributedString(string: " \(quotaText)", attributes: attrs))
-        appendTaskLight(to: result)
-        appendModelTPS(to: result)
+        if statusBarElements.contains(.taskLights) {
+            appendTaskLight(to: result)
+        }
+        if statusBarElements.contains(.modelTPS) {
+            appendModelTPS(to: result)
+        }
         return result
     }
 
@@ -3429,15 +3560,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
         let result = NSMutableAttributedString()
         let bodyFont = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
         let attrs: [NSAttributedString.Key: Any] = [.font: bodyFont, .foregroundColor: NSColor.labelColor]
-        let api = summary.apiUsage
-        appendSymbol("money", to: result)
-        var base = " \(apiAmount(api?.displayRemaining, unit: api?.unit)) / T \(compactNumber(api?.todayTokens ?? api?.totalTokens))"
-        if let agWeekly = lastAntigravity?.bottleneckWeeklyText {
-            base += " · \(agWeekly)"
+        let showCodex = statusBarElements.contains(.codexQuota)
+        let showAG = statusBarElements.contains(.geminiQuota) || statusBarElements.contains(.claudeQuota)
+        let agSegments = visibleAntigravityStatusSegments()
+
+        if showCodex {
+            let api = summary.apiUsage
+            appendSymbol("money", to: result)
+            let base = " \(apiAmount(api?.displayRemaining, unit: api?.unit)) / T \(compactNumber(api?.todayTokens ?? api?.totalTokens))"
+            result.append(NSAttributedString(string: base, attributes: attrs))
+            appendAntigravityStatusSegments(agSegments, leadingSeparator: " · ", font: bodyFont, to: result)
+        } else if showAG {
+            appendSymbol("week", to: result)
+            if !agSegments.isEmpty {
+                result.append(NSAttributedString(string: " ", attributes: attrs))
+                appendAntigravityStatusSegments(agSegments, leadingSeparator: "", font: bodyFont, to: result)
+            } else {
+                let placeholder = (lastAntigravity == nil && antigravityRefreshInFlight) ? "…" : "—"
+                result.append(NSAttributedString(string: " \(placeholder)", attributes: [.font: bodyFont, .foregroundColor: NSColor.secondaryLabelColor]))
+            }
         }
-        result.append(NSAttributedString(string: base, attributes: attrs))
-        appendTaskLight(to: result)
-        appendModelTPS(to: result)
+        if statusBarElements.contains(.taskLights) {
+            appendTaskLight(to: result)
+        }
+        if statusBarElements.contains(.modelTPS) {
+            appendModelTPS(to: result)
+        }
         return result
     }
 
@@ -3455,7 +3603,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
                 ? NSColor(calibratedRed: 0.82, green: 0.67, blue: 1.0, alpha: 1)
                 : NSColor(calibratedRed: 0.50, green: 0.26, blue: 0.67, alpha: 1)
         }
-        result.append(NSAttributedString(string: " " + readout, attributes: [
+        let prefix = result.length > 0 ? " " : ""
+        result.append(NSAttributedString(string: prefix + readout, attributes: [
             .font: numberFont,
             .foregroundColor: modelActivity.overallTPS == nil ? NSColor.secondaryLabelColor : numberColor
         ]))
@@ -3574,7 +3723,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, @un
     }
 
     private func appendTaskLight(to result: NSMutableAttributedString) {
-        result.append(NSAttributedString(string: " "))
+        if result.length > 0 {
+            result.append(NSAttributedString(string: " "))
+        }
         let attachment = NSTextAttachment()
         attachment.image = taskLightImage()
         attachment.bounds = NSRect(x: 0, y: -3, width: 40, height: 14)
@@ -4009,7 +4160,16 @@ if let liveIndex = CommandLine.arguments.firstIndex(of: "--render-live-popover")
         if let statusURL, let summary {
             let delegate = AppDelegate()
             defer { delegate.removeReadmeSampleStatusItem() }
-            if let sampleButton = delegate.readmeSampleStatusButton(for: summary, activity: activity, antigravity: agSnapshot) {
+            var renderedButton: NSStatusBarButton?
+            NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance {
+                renderedButton = delegate.readmeSampleStatusButton(
+                    for: summary,
+                    activity: activity,
+                    antigravity: agSnapshot,
+                    elements: AppDelegate.storedStatusBarElements()
+                )
+            }
+            if let sampleButton = renderedButton {
                 let statusTitle = sampleButton.attributedTitle
                 let statusWidth = ceil(statusTitle.size().width) + 14
                 let button = NSButton(frame: NSRect(x: 0, y: 0, width: statusWidth, height: 24))

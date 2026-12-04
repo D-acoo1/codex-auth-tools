@@ -29,10 +29,37 @@ struct AntigravityWindowQuota: Equatable, Sendable {
     }
 }
 
+enum AntigravityPoolKind: Int, Equatable, Sendable {
+    case gemini = 0
+    case claude = 1
+    case other = 2
+}
+
 struct AntigravityGroupQuota: Equatable, Sendable {
     var name: String
     var fiveHour: AntigravityWindowQuota?
     var weekly: AntigravityWindowQuota?
+
+    var poolKind: AntigravityPoolKind {
+        let lower = name.lowercased()
+        if lower.contains("gemini") { return .gemini }
+        if lower.contains("claude") || lower.contains("gpt") { return .claude }
+        return .other
+    }
+
+    var sortRank: Int { poolKind.rawValue }
+
+    var hasDepletedWindow: Bool {
+        let fiveDepleted = (fiveHour?.disabled == false) && (fiveHour?.isExhausted == true)
+        let weekDepleted = (weekly?.disabled == false) && (weekly?.isExhausted == true)
+        return fiveDepleted || weekDepleted
+    }
+}
+
+struct AntigravityStatusSegment: Equatable, Sendable {
+    var kind: AntigravityPoolKind
+    var text: String
+    var isExhausted: Bool
 }
 
 struct AntigravityAccountQuota: Equatable, Sendable {
@@ -76,20 +103,18 @@ struct AntigravityQuotaSnapshot: Equatable, Sendable {
         activeAccount != nil || pendingAlias != nil
     }
 
-    var bottleneckWeeklyText: String? {
-        guard let active = activeAccount else { return nil }
-        let weeklies = active.groups.compactMap(\.weekly)
-        let enabledFractions = weeklies.filter { !$0.disabled && $0.remainingFraction != nil }
-        if let lowest = enabledFractions.min(by: { ($0.remainingFraction ?? 1) < ($1.remainingFraction ?? 1) }) {
-            return lowest.shortPercentText
+    var statusBarSegments: [AntigravityStatusSegment] {
+        guard let active = activeAccount,
+              active.groups.contains(where: { $0.weekly != nil }) else {
+            return []
         }
-        if let firstAmount = weeklies.first(where: { !$0.disabled && $0.remainingAmount != nil }) {
-            return firstAmount.shortPercentText
+        return active.groups.map { group in
+            AntigravityStatusSegment(
+                kind: group.poolKind,
+                text: group.weekly?.shortPercentText ?? "?",
+                isExhausted: group.hasDepletedWindow
+            )
         }
-        if !weeklies.isEmpty, weeklies.allSatisfy(\.disabled) {
-            return "—"
-        }
-        return nil
     }
 }
 
@@ -230,6 +255,12 @@ final class AntigravityUsageFetcher: @unchecked Sendable {
                 }
                 groups.append(AntigravityGroupQuota(name: groupName, fiveHour: fiveHour, weekly: weekly))
             }
+            let orderedGroups = groups.enumerated().sorted { lhs, rhs in
+                if lhs.element.sortRank != rhs.element.sortRank {
+                    return lhs.element.sortRank < rhs.element.sortRank
+                }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
             accounts.append(AntigravityAccountQuota(
                 alias: alias,
                 email: email,
@@ -238,7 +269,7 @@ final class AntigravityUsageFetcher: @unchecked Sendable {
                 updatedAt: updatedAt,
                 isActive: active,
                 isStale: stale,
-                groups: groups
+                groups: orderedGroups
             ))
         }
         let snapshot = AntigravityQuotaSnapshot(accounts: accounts, pendingAlias: pending)

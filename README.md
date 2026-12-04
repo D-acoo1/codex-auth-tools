@@ -58,7 +58,7 @@ It is **not** a team credential vault, a cloud account-sync service, or a replac
 
 - reads the active Codex login from `~/.codex/auth.json` and, when present on the Mac, the active Antigravity login via `codex-ac`;
 - classifies quota windows by duration instead of API field order;
-- keeps the menu bar compact with weekly quota (including the active Antigravity weekly bottleneck when present), task lights, and TPS; 5-hour details remain in the popover;
+- keeps the menu bar compact with independently toggleable Codex weekly quota, Antigravity Gemini/Claude weekly pools (`96%/93%`, tinting an exhausted 5-hour or weekly pool in a warning accent), task lights, and TPS; full details always remain in the popover;
 - shows a missing 5-hour limit as unlimited in the popover without copying the weekly value;
 - displays the active Codex and active Antigravity accounts side by side in the top quota card (`5h`, `7d`, `Credits`, reset times, plan, and reset-credit expirations);
 - displays balance, cost, token usage, and request totals for supported relay endpoints;
@@ -67,7 +67,7 @@ It is **not** a team credential vault, a cloud account-sync service, or a replac
 - groups local Codex and Antigravity activity by model in a single vendor-neutral list, with input-token amounts and a stable 1-minute average output TPS;
 - follows account switches made by `ca` or `ca ag` on the next refresh;
 - supports Automatic/System plus 40 selectable UI languages;
-- keeps the popover focused on quota and model activity, exposing Refresh, Usage Page, Theme, Language, Animation, and Quit in the right-click context menu on both the menu-bar item and the popover.
+- keeps the popover focused on quota and model activity, exposing Refresh, Usage Page, Menu Bar visibility toggles, Theme, Language, Animation, and Quit in the right-click context menu on both the menu-bar item and the popover.
 
 #### Task traffic lights
 
@@ -342,7 +342,7 @@ Codex 会把当前登录状态保存在本机，但多账号或 API 中转用户
 
 - 从 `~/.codex/auth.json` 读取当前 Codex 登录，并在本机存在当前 Antigravity 登录时通过 `codex-ac` 读取其当前额度；
 - 按额度窗口真实周期分类，不依赖接口字段顺序；
-- 状态栏紧凑展示周额度（本机有 Antigravity 登录时并列显示双端当前周剩余比例）、任务灯与 TPS，5 小时信息保留在点击展开的面板中；
+- 状态栏支持按需勾选展示 Codex 周额度、Antigravity 的 Gemini / Claude·GPT 周额度（双开时按固定顺序显示 `90%/86%`，任一模型池 5 小时或周额度耗尽时同位染色提醒）、任务状态灯与实时 TPS，隐藏顶部任意项不影响左键面板查看全量明细；
 - 5 小时限制暂时消失时，面板显示“无限”，不会错误复制周额度；
 - 在顶部额度卡片内对等展示当前 Codex 与当前 Antigravity 账号的 `5h`、`7d`、`Credits`、重置时间、套餐与重置券到期信息；
 - 对支持的中转接口展示余额、费用、token 用量和请求数；
@@ -351,7 +351,7 @@ Codex 会把当前登录状态保存在本机，但多账号或 API 中转用户
 - 按模型在统一列表中汇总本机 Codex 与 Antigravity 活动，显示输入 token 数及近1分钟平均输出 TPS；
 - `ca` 或 `ca ag` 切换账号后，下一次刷新自动跟随；
 - 支持“自动/系统”和 40 种手动界面语言；
-- 弹出面板只保留纯额度与模型 TPS 信息，刷新、用量页面、外观、语言、动画与退出统一收进状态栏控件和面板的右键菜单。
+- 弹出面板只保留纯额度与模型 TPS 信息，刷新、用量页面、状态栏展示开关、外观、语言、动画与退出统一收进状态栏控件和面板的右键菜单。
 
 #### 任务红绿灯
 

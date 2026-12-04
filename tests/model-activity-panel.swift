@@ -88,16 +88,19 @@ for mode in [CardThemeMode.dark, .light] {
     let ctxTitles = ctxMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
     check(ctxTitles.contains(L10n.shared.t("refresh"))
         && ctxTitles.contains(L10n.shared.t("usagePage"))
+        && ctxTitles.contains(chinese ? "状态栏展示" : "Menu Bar")
         && ctxTitles.contains(chinese ? "外观" : "Theme")
         && ctxTitles.contains(L10n.shared.t("language"))
         && ctxTitles.contains(chinese ? "动画" : "Animation")
         && ctxTitles.contains(L10n.shared.t("quit")),
-        "right-click context menu provides refresh, usage page, theme, language, animation, and quit")
+        "right-click context menu provides refresh, usage page, menu-bar toggles, theme, language, animation, and quit")
+    let barSub = ctxMenu.items.first { $0.title == (chinese ? "状态栏展示" : "Menu Bar") }?.submenu
     let themeSub = ctxMenu.items.first { $0.title == (chinese ? "外观" : "Theme") }?.submenu
     let langSub = ctxMenu.items.first { $0.title == L10n.shared.t("language") }?.submenu
     let animSub = ctxMenu.items.first { $0.title == (chinese ? "动画" : "Animation") }?.submenu
-    check(themeSub?.items.count == 3 && langSub?.items.count == 41 && animSub != nil && animSub!.items.count >= 11,
-        "right-click submenus expose all 3 theme modes, Automatic + 40 languages, and animation controls")
+    check(barSub?.items.count == 6 && barSub!.items.filter { !$0.isSeparatorItem }.count == 5
+        && themeSub?.items.count == 3 && langSub?.items.count == 41 && animSub != nil && animSub!.items.count >= 11,
+        "right-click submenus expose 5 menu-bar visibility toggles, 3 theme modes, Automatic + 40 languages, and animation controls")
     let rowIdentities = allViews(activity).filter { $0 is NSTextField }.map(ObjectIdentifier.init)
     let scroll = allViews(activity).compactMap { $0 as? NSScrollView }.first!
     check(scroll.documentView!.isFlipped, "model list starts at the first model")
@@ -425,12 +428,133 @@ let parsedAG = AntigravityUsageFetcher.parse(agJSON)
 check(parsedAG != nil && parsedAG?.accounts.count == 2, "parses Antigravity JSON")
 check(parsedAG?.activeAccount?.alias == "main", "selects only the active Antigravity account for widget display")
 check(parsedAG?.activeAccount?.badgePlanText == "ULTRA", "formats Google AI Ultra badge matching Codex plan style")
-check(parsedAG?.bottleneckWeeklyText == "87%", "selects the lowest active weekly pool for menu bar readout")
+check(parsedAG?.statusBarSegments == [
+    AntigravityStatusSegment(kind: .gemini, text: "87%", isExhausted: false),
+    AntigravityStatusSegment(kind: .claude, text: "100%", isExhausted: false)
+], "preserves both Gemini and Claude/GPT weekly pools in fixed order for menu bar readout")
 check(parsedAG?.accounts[1].groups[1].weekly?.shortPercentText == "99%", "near-full fraction does not round up to 100%")
 
 let dualStatusButton = statusDelegate.readmeSampleStatusButton(for: statusSummary, activity: activity(86.4), antigravity: parsedAG)!
-check(statusText(dualStatusButton).hasPrefix("\u{FFFC} 85% · 87% \u{FFFC}") && statusText(dualStatusButton).hasSuffix("86 TPS"),
-    "menu bar shows both active Codex and active Antigravity bottleneck weekly quotas alongside unified TPS")
+check(statusText(dualStatusButton).hasPrefix("\u{FFFC} 85% · 87%/100% \u{FFFC}") && statusText(dualStatusButton).hasSuffix("86 TPS"),
+    "menu bar shows Codex and both Antigravity weekly pools in fixed Gemini/Claude order alongside unified TPS")
+
+let codexOnlyButton = statusDelegate.readmeSampleStatusButton(
+    for: statusSummary, activity: activity(86.4), antigravity: parsedAG,
+    elements: [.codexQuota, .taskLights, .modelTPS])!
+check(statusText(codexOnlyButton).hasPrefix("\u{FFFC} 85% \u{FFFC}") && !statusText(codexOnlyButton).contains("87%") && !statusText(codexOnlyButton).contains("100%") && statusText(codexOnlyButton).hasSuffix("86 TPS"),
+    "unchecking Antigravity pools hides them from the menu bar while keeping Codex quota, lights, and TPS")
+
+let codexGeminiButton = statusDelegate.readmeSampleStatusButton(
+    for: statusSummary, activity: activity(86.4), antigravity: parsedAG,
+    elements: [.codexQuota, .geminiQuota, .taskLights, .modelTPS])!
+check(statusText(codexGeminiButton).hasPrefix("\u{FFFC} 85% · 87% \u{FFFC}") && !statusText(codexGeminiButton).contains("/"),
+    "selecting Codex + Gemini omits Claude/GPT and the slash separator")
+
+let geminiOnlyButton = statusDelegate.readmeSampleStatusButton(
+    for: statusSummary, activity: activity(86.4), antigravity: parsedAG,
+    elements: [.geminiQuota])!
+check(statusText(geminiOnlyButton) == "\u{FFFC} 87%",
+    "selecting only Gemini quota renders a compact single-pool readout with no lights or TPS")
+
+let geminiEmptyButton = statusDelegate.readmeSampleStatusButton(
+    for: statusSummary, activity: activity(86.4), antigravity: nil,
+    elements: [.geminiQuota])!
+check(statusText(geminiEmptyButton) == "\u{FFFC} —",
+    "an Antigravity-only selection falls back to a visible dash placeholder when no Antigravity account is active")
+
+let lightsOnlyButton = statusDelegate.readmeSampleStatusButton(
+    for: statusSummary, activity: activity(86.4), antigravity: parsedAG,
+    elements: [.taskLights])!
+check(lightsOnlyButton.attributedTitle.string == "\u{FFFC}",
+    "lights-only mode renders without a leading space or blank title")
+
+let tpsOnlyButton = statusDelegate.readmeSampleStatusButton(
+    for: statusSummary, activity: activity(86.4), antigravity: parsedAG,
+    elements: [.modelTPS])!
+check(!tpsOnlyButton.attributedTitle.string.hasPrefix(" ") && statusText(tpsOnlyButton) == "86 TPS",
+    "TPS-only mode renders without a leading space")
+
+let previousStoredElements = UserDefaults.standard.object(forKey: AppDelegate.statusBarElementsKey)
+defer {
+    if let previousStoredElements {
+        UserDefaults.standard.set(previousStoredElements, forKey: AppDelegate.statusBarElementsKey)
+    } else {
+        UserDefaults.standard.removeObject(forKey: AppDelegate.statusBarElementsKey)
+    }
+}
+_ = statusDelegate.readmeSampleStatusButton(for: statusSummary, activity: activity(86.4), antigravity: parsedAG, elements: .all)
+let toggleSub = statusDelegate.buildContextMenu().items.first { $0.title == (chinese ? "状态栏展示" : "Menu Bar") }!.submenu!
+let toggleItems = toggleSub.items.filter { !$0.isSeparatorItem }
+check(toggleItems.count == 5 && toggleItems.allSatisfy { $0.state == .on }, "all five menu-bar elements are checked in .all mode")
+for item in toggleItems.dropFirst() {
+    statusDelegate.toggleStatusBarElementFromMenu(item)
+}
+check(statusText(dualStatusButton) == "\u{FFFC} 85%" && AppDelegate.storedStatusBarElements() == [.codexQuota],
+    "toggling four items off via the right-click menu leaves only Codex quota visible and persists to UserDefaults")
+statusDelegate.toggleStatusBarElementFromMenu(toggleItems[0])
+check(statusText(dualStatusButton) == "\u{FFFC} 85%" && AppDelegate.storedStatusBarElements() == [.codexQuota],
+    "refuses to uncheck the last remaining status-bar element so the menu bar item never turns invisible")
+
+let reversedExhaustedAGJSON = """
+{
+  "active": "second",
+  "pending": null,
+  "accounts": [
+    {
+      "alias": "second",
+      "active": true,
+      "cached": false,
+      "stale": false,
+      "email": "beta@example.com",
+      "plan": "Google AI Ultra",
+      "credits": 0,
+      "updated_at": 1796030400,
+      "groups": [
+        {
+          "name": "Claude/GPT",
+          "buckets": [
+            {"window": "5h", "remaining_fraction": 0.0, "reset_time": "2026-11-30T18:00:00+00:00", "disabled": false},
+            {"window": "weekly", "remaining_fraction": 0.93, "reset_time": "2026-12-08T22:03:00+00:00", "disabled": false}
+          ]
+        },
+        {
+          "name": "Gemini",
+          "buckets": [
+            {"window": "5h", "remaining_fraction": 0.84, "reset_time": "2026-11-30T19:03:00+00:00", "disabled": false},
+            {"window": "weekly", "remaining_fraction": 0.96, "reset_time": "2026-12-08T15:01:00+00:00", "disabled": false}
+          ]
+        }
+      ]
+    }
+  ]
+}
+""".data(using: .utf8)!
+let parsedReversedAG = AntigravityUsageFetcher.parse(reversedExhaustedAGJSON)!
+check(parsedReversedAG.statusBarSegments == [
+    AntigravityStatusSegment(kind: .gemini, text: "96%", isExhausted: false),
+    AntigravityStatusSegment(kind: .claude, text: "93%", isExhausted: true)
+], "canonicalizes Gemini before Claude/GPT and flags 5h exhaustion even when weekly remains high")
+let exhaustedButton = statusDelegate.readmeSampleStatusButton(for: statusSummary, activity: activity(86.4), antigravity: parsedReversedAG)!
+let exhaustedAttr = exhaustedButton.attributedTitle
+check(statusText(exhaustedButton).hasPrefix("\u{FFFC} 85% · 96%/93% \u{FFFC}"),
+    "menu bar keeps fixed Gemini/Claude order regardless of upstream JSON group order")
+let gemRange = (exhaustedAttr.string as NSString).range(of: "96%")
+let cldRange = (exhaustedAttr.string as NSString).range(of: "93%")
+let gemColor = exhaustedAttr.attribute(.foregroundColor, at: gemRange.location, effectiveRange: nil) as! NSColor
+let cldColor = exhaustedAttr.attribute(.foregroundColor, at: cldRange.location, effectiveRange: nil) as! NSColor
+check(gemColor.isEqual(NSColor.labelColor) && !cldColor.isEqual(NSColor.labelColor),
+    "only the pool with an exhausted 5h or weekly window receives the warning tint")
+for mode in [CardThemeMode.dark, .light] {
+    let appearance = NSAppearance(named: mode == .dark ? .darkAqua : .aqua)!
+    appearance.performAsCurrentDrawingAppearance {
+        let rgb = cldColor.usingColorSpace(.sRGB)!
+        func linear(_ c: CGFloat) -> CGFloat { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        let lum = 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+        let contrast = mode == .dark ? (lum + 0.05) / 0.05 : 1.05 / (lum + 0.05)
+        check(contrast >= 4.5 && rgb.redComponent > rgb.blueComponent && rgb.redComponent > rgb.greenComponent,
+            "exhausted pool warning tint has readable red/coral contrast in \(mode.rawValue) appearance")
+    }
+}
 
 let mixedVendorRows = [
     ModelActivityRow(model: "claude-sonnet-4-6", tasks: 1, generating: 0, inputTokens: 14000, inputTasks: 1, outputTPS: nil, measuredTasks: 0, toolWaitingTasks: 1),
